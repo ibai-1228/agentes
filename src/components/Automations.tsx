@@ -24,11 +24,11 @@ function until(iso: string, now: number) {
 
 export function AiBanner() {
   const prefs = useAiPrefs();
-  if (prefs.apiKey.trim().length > 20) return null;
+  if ((prefs.provider === 'gemini' ? prefs.geminiKey : prefs.apiKey).trim().length > 20) return null;
   return (
     <div className="card warn">
       <h3><Icon name="bolt" /> Activa la IA para que trabajen de verdad</h3>
-      <p>Tus agentes usan Claude para escribir, investigar en internet y planificar. Necesitas tu propia clave de API (se guarda solo en este dispositivo).</p>
+      <p>Tus agentes escriben, investigan en internet y planifican con IA. Puedes usar <b>Google Gemini gratis</b> (solo necesitas una clave de tu cuenta de Google) o Claude de pago.</p>
       <button className="btn primary" onClick={() => { ui.closeSheet(); ui.set({ section: 'settings', tab: 'profile' }); }}>Configurar la IA</button>
     </div>
   );

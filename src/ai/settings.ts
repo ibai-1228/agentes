@@ -1,7 +1,8 @@
-// Configuración de IA de ESTE dispositivo. La clave de API nunca se sube a la
-// base de datos ni se sincroniza: solo viaja del navegador a api.anthropic.com.
+// Configuración de IA de ESTE dispositivo. Las claves de API nunca se suben a la
+// base de datos ni se sincronizan: solo viajan del navegador al proveedor elegido.
 import { useSyncExternalStore } from 'react';
 
+export type Provider = 'gemini' | 'anthropic';
 export type ModelId = 'claude-opus-5-5' | 'claude-sonnet-5-5' | 'claude-haiku-5-5';
 
 export const MODELS: { id: ModelId; label: string; hint: string; inPerM: number; outPerM: number }[] = [
@@ -10,21 +11,32 @@ export const MODELS: { id: ModelId; label: string; hint: string; inPerM: number;
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', hint: 'El más rápido y barato.', inPerM: 0.1, outPerM: 0.5 },
 ];
 
-interface AiPrefs { apiKey: string; model: ModelId; spentUsd: number; spentMonth: string }
+/** Modelo Gemini por defecto (el de los ejemplos del SDK oficial); se sustituye por el mejor «flash» disponible en tu clave. */
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+
+interface AiPrefs {
+  provider: Provider;
+  apiKey: string;       // Anthropic
+  model: ModelId;       // Anthropic
+  geminiKey: string;
+  geminiModel: string;  // detectado automáticamente
+  spentUsd: number;
+  spentMonth: string;
+}
 const KEY = 'pw-ai';
 const month = () => new Date().toISOString().slice(0, 7);
 
 function load(): AiPrefs {
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<AiPrefs>;
-    const m = month();
-    return {
-      apiKey: raw.apiKey ?? '', model: raw.model ?? 'claude-opus-5-5',
-      spentUsd: raw.spentMonth === m ? raw.spentUsd ?? 0 : 0, spentMonth: m,
-    };
-  } catch {
-    return { apiKey: '', model: 'claude-opus-5-5', spentUsd: 0, spentMonth: month() };
-  }
+  let raw: Partial<AiPrefs> = {};
+  try { raw = JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { /* */ }
+  const m = month();
+  return {
+    // Quien ya tenía una clave de Anthropic sigue con Claude; si no, Gemini (gratis) por defecto.
+    provider: raw.provider ?? ((raw.apiKey ?? '').trim().length > 20 ? 'anthropic' : 'gemini'),
+    apiKey: raw.apiKey ?? '', model: raw.model ?? 'claude-opus-5-5',
+    geminiKey: raw.geminiKey ?? '', geminiModel: raw.geminiModel ?? DEFAULT_GEMINI_MODEL,
+    spentUsd: raw.spentMonth === m ? raw.spentUsd ?? 0 : 0, spentMonth: m,
+  };
 }
 
 let prefs = load();
@@ -36,11 +48,17 @@ function save(next: Partial<AiPrefs>) {
 }
 window.addEventListener('storage', (e) => { if (e.key === KEY) { prefs = load(); subs.forEach((f) => f()); } });
 
+const valid = (k: string) => k.trim().length > 20;
+
 export const aiPrefs = {
   get: () => prefs,
-  hasKey: () => prefs.apiKey.trim().length > 20,
+  /** ¿Hay IA activa con el proveedor elegido? */
+  hasKey: () => (prefs.provider === 'gemini' ? valid(prefs.geminiKey) : valid(prefs.apiKey)),
+  setProvider: (provider: Provider) => save({ provider }),
   setKey: (apiKey: string) => save({ apiKey: apiKey.trim() }),
   setModel: (model: ModelId) => save({ model }),
+  setGeminiKey: (geminiKey: string) => save({ geminiKey: geminiKey.trim(), geminiModel: DEFAULT_GEMINI_MODEL }),
+  setGeminiModel: (geminiModel: string) => save({ geminiModel }),
   addSpend: (usd: number) => { const m = month(); save({ spentUsd: (prefs.spentMonth === m ? prefs.spentUsd : 0) + usd, spentMonth: m }); },
 };
 

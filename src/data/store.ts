@@ -2,7 +2,8 @@ import { create } from 'zustand';
 import { idbGet, idbSet } from './idb';
 import type { Backend, SyncState } from './backends/backend';
 import { AGENTS, agentByKind, generalPrompt, nextRun, systemPrompt, type AgentContext } from '../ai/agents';
-import { AiError, runClaude } from '../ai/claude';
+import { AiError } from '../ai/claude';
+import { runAgent } from '../ai/run';
 import { aiPrefs } from '../ai/settings';
 import { plainText, section } from '../components/Markdown';
 import { eventsToText, gcal } from '../integrations/gcal';
@@ -445,7 +446,7 @@ async function executeAi(task: Task) {
       const cal = await gcal.eventsForAssistant();
       if (cal) ctx.calendar = { text: eventsToText(cal.events), note: cal.note };
     }
-    const res = await runClaude({
+    const res = await runAgent({
       system: systemPrompt(ctx),
       prompt: agent ? agent.prompt(config, ctx) : generalPrompt(task, ctx),
       webSearches: agent ? agent.webSearches(config) : 3,
@@ -454,7 +455,9 @@ async function executeAi(task: Task) {
     const sources = res.sources.length
       ? `\n\n---\n**Fuentes**\n${res.sources.slice(0, 12).map((x) => `- [${x.title.replace(/[[\]]/g, '')}](${x.url})`).join('\n')}`
       : '';
-    const footer = `\n\n_Coste aproximado: ${res.costUsd.toLocaleString('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 3 })}_`;
+    const footer = res.model.startsWith('gemini')
+      ? `\n\n_Hecho con ${res.model} (gratis)_`
+      : `\n\n_Coste aproximado: ${res.costUsd.toLocaleString('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 3 })}_`;
     const done = now();
     const row = await transition(task.id, 'running', { status: 'done', completed_at: done, updated_at: done, result: res.text + sources + footer });
     if (row) {

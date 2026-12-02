@@ -4,8 +4,8 @@ import type { Quality } from '../data/types';
 import { isIOS, isNative, isStandalone, platformName } from '../platform';
 import { ui } from '../ui';
 import { SyncBadge } from './common';
-import { MODELS, aiPrefs, useAiPrefs, type ModelId } from '../ai/settings';
-import { testConnection } from '../ai/claude';
+import { MODELS, aiPrefs, useAiPrefs, type ModelId, type Provider } from '../ai/settings';
+import { testProvider } from '../ai/run';
 import { CalendarCard } from './Calendar';
 import { Icon } from './Icon';
 
@@ -115,20 +115,38 @@ function AiCard() {
   const [testing, setTesting] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [perm, setPerm] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'denied');
-  const has = prefs.apiKey.trim().length > 20;
+  const gem = prefs.provider === 'gemini';
+  const current = gem ? prefs.geminiKey : prefs.apiKey;
+  const has = current.trim().length > 20;
 
   const test = async () => {
     setTesting(true); setMsg(null);
-    try { await testConnection(); setMsg({ ok: true, text: '¡Conexión correcta! Tus trabajadores ya usan IA real.' }); }
+    try { await testProvider(); setMsg({ ok: true, text: '¡Conexión correcta! Tus trabajadores ya usan IA real.' }); }
     catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
     finally { setTesting(false); }
   };
+  const choose = (p: Provider) => { aiPrefs.setProvider(p); setKey(''); setMsg(null); };
 
   return (
     <section className="card" id="ai">
       <h3><Icon name="bolt" /> Inteligencia artificial</h3>
+      <div className="provider-pick" role="radiogroup" aria-label="Proveedor de IA">
+        <button role="radio" aria-checked={gem} className={gem ? 'on' : ''} onClick={() => choose('gemini')}>
+          <b>Google Gemini</b><small>Gratis, con un límite de uso diario</small>
+        </button>
+        <button role="radio" aria-checked={!gem} className={!gem ? 'on' : ''} onClick={() => choose('anthropic')}>
+          <b>Claude (Anthropic)</b><small>De pago por uso · máxima calidad</small>
+        </button>
+      </div>
+
       {has ? (
-        <p className="note ok">IA activada en este dispositivo · clave …{prefs.apiKey.slice(-4)}</p>
+        <p className="note ok">{gem ? 'Gemini' : 'Claude'} activado en este dispositivo · clave …{current.slice(-4)}</p>
+      ) : gem ? (
+        <ol className="steps">
+          <li>Entra en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a> con tu cuenta de Google.</li>
+          <li>Pulsa <b>«Create API key»</b> (o «Crear clave de API»). No hace falta tarjeta.</li>
+          <li>Copia la clave y pégala aquí.</li>
+        </ol>
       ) : (
         <ol className="steps">
           <li>Entra en <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a> y crea una cuenta.</li>
@@ -136,28 +154,43 @@ function AiCard() {
           <li>En <b>API Keys</b>, pulsa «Create Key», cópiala y pégala aquí.</li>
         </ol>
       )}
-      <form className="row wrap" onSubmit={(e) => { e.preventDefault(); aiPrefs.setKey(key); setKey(''); setMsg(null); if (key.trim()) void test(); }}>
-        <label className="grow">{has ? 'Cambiar clave de API' : 'Clave de API de Anthropic'}
-          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" autoComplete="off" spellCheck={false} />
+      <form className="row wrap" onSubmit={(e) => {
+        e.preventDefault();
+        if (gem) aiPrefs.setGeminiKey(key); else aiPrefs.setKey(key);
+        setKey(''); setMsg(null);
+        if (key.trim()) void test();
+      }}>
+        <label className="grow">{has ? 'Cambiar clave' : gem ? 'Clave de API de Gemini' : 'Clave de API de Anthropic'}
+          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={gem ? 'AIza…' : 'sk-ant-…'} autoComplete="off" spellCheck={false} />
         </label>
         <button className="btn primary" type="submit" disabled={!key.trim()}>Guardar</button>
       </form>
-      <p className="muted">La clave se guarda solo en este dispositivo y únicamente se envía a Anthropic. Configúrala en cada dispositivo donde quieras que trabajen.</p>
+      <p className="muted">La clave se guarda solo en este dispositivo y únicamente se envía a {gem ? 'Google' : 'Anthropic'}. Configúrala en cada dispositivo donde quieras que trabajen.</p>
+      {gem && <p className="muted">En el plan gratuito, Google puede usar lo que envías para mejorar sus productos: no pongas datos muy sensibles en las automatizaciones.</p>}
       {has && (
         <>
-          <div className="setting">
-            <span><b>Modelo</b><small>{MODELS.find((m) => m.id === prefs.model)?.hint}</small></span>
-            <select value={prefs.model} onChange={(e) => aiPrefs.setModel(e.target.value as ModelId)} aria-label="Modelo de IA">
-              {MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-            </select>
-          </div>
-          <div className="setting">
-            <span><b>Gasto este mes (este dispositivo)</b><small>Estimación. El gasto real lo ves en console.anthropic.com.</small></span>
-            <b>{prefs.spentUsd.toLocaleString('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })}</b>
-          </div>
+          {gem ? (
+            <div className="setting">
+              <span><b>Modelo</b><small>Se elige automáticamente el mejor modelo gratuito de tu clave.</small></span>
+              <code>{prefs.geminiModel}</code>
+            </div>
+          ) : (
+            <>
+              <div className="setting">
+                <span><b>Modelo</b><small>{MODELS.find((m) => m.id === prefs.model)?.hint}</small></span>
+                <select value={prefs.model} onChange={(e) => aiPrefs.setModel(e.target.value as ModelId)} aria-label="Modelo de IA">
+                  {MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                </select>
+              </div>
+              <div className="setting">
+                <span><b>Gasto este mes (este dispositivo)</b><small>Estimación. El gasto real lo ves en console.anthropic.com.</small></span>
+                <b>{prefs.spentUsd.toLocaleString('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })}</b>
+              </div>
+            </>
+          )}
           <div className="row wrap">
             <button className="btn" onClick={() => void test()} disabled={testing}>{testing ? 'Probando…' : 'Probar conexión'}</button>
-            <button className="btn ghost" onClick={() => { aiPrefs.setKey(''); setMsg(null); }}>Quitar clave</button>
+            <button className="btn ghost" onClick={() => { if (gem) aiPrefs.setGeminiKey(''); else aiPrefs.setKey(''); setMsg(null); }}>Quitar clave</button>
           </div>
         </>
       )}

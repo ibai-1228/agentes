@@ -39,7 +39,7 @@ function estimateCost(model: ModelId, usage: Anthropic.Beta.BetaUsage): number {
  */
 export async function runClaude(o: RunOptions): Promise<RunResult> {
   const { apiKey, model } = aiPrefs.get();
-  if (!aiPrefs.hasKey()) throw new AiError('Falta la clave de API. Añádela en Perfil → Inteligencia artificial.', false);
+  if (apiKey.trim().length <= 20) throw new AiError('Falta la clave de Anthropic. Añádela en Perfil → Inteligencia artificial.', false);
   const { default: AnthropicSDK } = await loadSdk();
   const client = new AnthropicSDK({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2, timeout: 10 * 60_000 });
 

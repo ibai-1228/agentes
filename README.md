@@ -78,7 +78,10 @@ En modo local, los datos se guardan solo en cada dispositivo; nadie más los ve.
 
 ## Agentes de IA (automatizaciones reales)
 
-Los trabajadores hacen el trabajo de verdad con **Claude** (Anthropic), directamente desde tu dispositivo:
+Los trabajadores hacen el trabajo de verdad con IA, directamente desde tu dispositivo. Puedes elegir proveedor en Perfil → Inteligencia artificial:
+
+- **Google Gemini — gratis.** Clave en [aistudio.google.com/apikey](https://aistudio.google.com/apikey), sin tarjeta. Tiene límites de uso diario; si se agotan, las tareas esperan y se reintentan más tarde. La app elige sola el mejor modelo «flash» de tu clave y usa la búsqueda de Google. En el plan gratuito Google puede usar los datos enviados para mejorar sus productos.
+- **Claude (Anthropic) — de pago por uso**, máxima calidad (detalles abajo).
 
 | Agente | Qué hace | Horario por defecto | Búsqueda web |
 |---|---|---|---|
@@ -90,7 +93,7 @@ Los trabajadores hacen el trabajo de verdad con **Claude** (Anthropic), directam
 
 Las tareas que crees a mano también las resuelve la IA. Cada agente recuerda sus últimos resultados para no repetirse.
 
-**Activar:** Perfil → Inteligencia artificial → pega tu clave de API de [console.anthropic.com](https://console.anthropic.com/settings/keys) (hace falta añadir saldo; desde 5 $).
+**Activar Claude:** Perfil → Inteligencia artificial → Claude → pega tu clave de API de [console.anthropic.com](https://console.anthropic.com/settings/keys) (hace falta añadir saldo; desde 5 $).
 - La clave se guarda **solo en ese dispositivo** (nunca en la base de datos ni en GitHub) y solo se envía a `api.anthropic.com`.
 - Modelo por defecto: Claude Opus 5.5 (se puede cambiar a Sonnet 5.5 o Haiku 5.5). Cada resultado muestra su coste aproximado. Con los horarios por defecto, el uso típico es de unos pocos dólares al mes.
 - Sin clave, los agentes no inventan nada: la tarea se marca como fallida con el aviso de activar la IA.
