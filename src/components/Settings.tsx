@@ -6,6 +6,7 @@ import { ui } from '../ui';
 import { SyncBadge } from './common';
 import { MODELS, aiPrefs, useAiPrefs, type ModelId } from '../ai/settings';
 import { testConnection } from '../ai/claude';
+import { CalendarCard } from './Calendar';
 import { Icon } from './Icon';
 
 type BIPEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
@@ -68,6 +69,8 @@ export function SettingsPanel() {
       </section>
 
       <AiCard />
+
+      <CalendarCard />
 
       <section className="card">
         <h3>Sincronización</h3>

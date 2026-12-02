@@ -19,6 +19,8 @@ export interface AgentContext {
   pendingTasks: Pick<Task, 'title' | 'priority' | 'status'>[];
   /** Resultados anteriores de la misma automatización (para no repetirse). */
   previous: string[];
+  /** Eventos reales de Google Calendar (si está conectado). */
+  calendar?: { text: string; note: string } | null;
 }
 
 export interface AgentDef {
@@ -67,13 +69,18 @@ export const AGENTS: AgentDef[] = [
       { key: 'events', label: 'Eventos y citas próximas', type: 'textarea', placeholder: 'Ej.: 12/12 dentista 17:30 · viernes cena con amigos 21h', hint: 'Actualízalo cuando quieras desde la automatización.' },
       { key: 'goals', label: 'Prioridades y objetivos', type: 'textarea', placeholder: 'Ej.: conseguir 2 clientes este mes, aprobar el examen de enero…' },
       { key: 'city', label: 'Ciudad (para el tiempo)', type: 'text', placeholder: 'Ej.: Bilbao' },
+      { key: 'calendar', label: 'Leer mis eventos de Google Calendar', type: 'select', options: ['Sí', 'No'], hint: 'Conéctalo en Perfil → Google Calendar.' },
+      { key: 'calendarWrite', label: 'Poner el plan del día en mi Google Calendar (con aviso)', type: 'select', options: ['Sí', 'No'] },
     ],
     webSearches: (c) => (c.city?.trim() ? 2 : 0),
     title: () => 'Plan del día',
     prompt: (c, ctx) => `Prepara mi resumen para hoy, ${fecha(ctx.now)} (son las ${hora(ctx.now)}).
 
 Mi horario habitual: ${v(c, 'routine')}
-Eventos y citas próximas: ${v(c, 'events', 'ninguno indicado')}
+Eventos y citas próximas (anotados a mano): ${v(c, 'events', 'ninguno')}
+${ctx.calendar ? `Eventos de mi Google Calendar (hoy y próximos 7 días):
+${ctx.calendar.text}${ctx.calendar.note ? `
+Nota: ${ctx.calendar.note}` : ''}` : ''}
 Mis prioridades y objetivos: ${v(c, 'goals', 'no indicados')}
 Tareas pendientes en mi oficina PIXEL WORKERS:
 ${ctx.pendingTasks.length ? ctx.pendingTasks.map((t) => `- ${t.title} (prioridad ${t.priority})`).join('\n') : '- (ninguna)'}
@@ -83,7 +90,7 @@ Estructura:
 ## Buenos días
 Una frase de saludo y el tiempo (si lo tienes).
 ## Agenda de hoy
-Tabla con Hora | Qué | Notas, combinando mi horario habitual de este día de la semana y los eventos que caen hoy.
+Tabla con Hora | Qué | Notas, combinando mi horario habitual de este día de la semana y TODOS los eventos que caen hoy (del calendario y anotados). Si dos cosas se solapan, avísame.
 ## Prioridades
 Las 3 cosas más importantes de hoy, ordenadas, con el porqué en una línea.
 ## Próximos días

@@ -4,6 +4,8 @@ import type { Backend, SyncState } from './backends/backend';
 import { AGENTS, agentByKind, generalPrompt, nextRun, systemPrompt, type AgentContext } from '../ai/agents';
 import { AiError, runClaude } from '../ai/claude';
 import { aiPrefs } from '../ai/settings';
+import { plainText, section } from '../components/Markdown';
+import { eventsToText, gcal } from '../integrations/gcal';
 import { generateResult, hash } from './results';
 import { seedSnapshot } from './seed';
 import {
@@ -438,6 +440,11 @@ async function executeAi(task: Task) {
     const config = task.payload?.config ?? {};
     const agent = agentByKind(kind);
     const ctx = agentContext(task);
+    const isDaily = kind === 'daily_assistant';
+    if (isDaily && config.calendar !== 'No') {
+      const cal = await gcal.eventsForAssistant();
+      if (cal) ctx.calendar = { text: eventsToText(cal.events), note: cal.note };
+    }
     const res = await runClaude({
       system: systemPrompt(ctx),
       prompt: agent ? agent.prompt(config, ctx) : generalPrompt(task, ctx),
@@ -450,7 +457,10 @@ async function executeAi(task: Task) {
     const footer = `\n\n_Coste aproximado: ${res.costUsd.toLocaleString('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 3 })}_`;
     const done = now();
     const row = await transition(task.id, 'running', { status: 'done', completed_at: done, updated_at: done, result: res.text + sources + footer });
-    if (row) finishBookkeeping(task, true);
+    if (row) {
+      finishBookkeeping(task, true);
+      if (isDaily && config.calendarWrite !== 'No') void writePlanToCalendar(row);
+    }
   } catch (e) {
     const err = e instanceof AiError ? e : new AiError((e as Error).message, true);
     const attempts = (Number(task.payload?.config?.__attempts) || 0) + 1;
@@ -469,6 +479,26 @@ async function executeAi(task: Task) {
   } finally {
     inflight.delete(task.id);
   }
+}
+
+/** Pone el plan del día como evento en Google Calendar (con aviso en el móvil). */
+async function writePlanToCalendar(task: Task) {
+  const created = new Date(task.created_at);
+  const when = created.toDateString() === new Date().toDateString() && created.getTime() > Date.now() - 6 * 3_600_000 ? created : new Date();
+  const md = task.result ?? '';
+  // Tabla de agenda → líneas «17:30 · Dentista · Notas» (sin cabecera), legibles en el calendario.
+  const agenda = section(md, 'Agenda de hoy').split('\n')
+    .filter((l) => l.trim().startsWith('|') && !/^\s*\|?\s*:?-{2,}/.test(l))
+    .slice(1).map((l) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim()).filter((c) => c && c !== '—').join(' · '));
+  const body = [agenda.length ? `AGENDA\n${agenda.join('\n')}` : '', section(md, 'Prioridades') ? `PRIORIDADES\n${section(md, 'Prioridades')}` : '']
+    .filter(Boolean).join('\n\n') || md;
+  const r = await gcal.writePlan({
+    automationId: task.automation_id ?? task.id, when,
+    summary: '📋 Plan del día · PIXEL WORKERS',
+    description: `${plainText(body)}\n\nPlan completo: ${location.origin}${location.pathname}`,
+  });
+  if (r === 'written') log('system', 'Plan del día añadido a tu Google Calendar', task.worker_id, task.id, `${task.id}:gcal`);
+  else if (r === 'queued') log('system', 'Plan del día listo para tu Google Calendar: toca «Actualizar calendario» para enviarlo', task.worker_id, task.id, `${task.id}:gcalq`);
 }
 
 /** Notificación del sistema (si el usuario la permitió). */

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AGENTS, NEVER, WEEKDAYS, agentByKind, describeSchedule, type AgentDef } from '../ai/agents';
 import { useAiPrefs } from '../ai/settings';
+import { gcal } from '../integrations/gcal';
 import { actions, useStore } from '../data/store';
 import { timeAgo, useTasks, useWorkers } from '../data/selectors';
 import type { Automation, ID, Schedule } from '../data/types';
@@ -79,7 +80,12 @@ function AutomationRow({ a, onEdit }: { a: Automation; onEdit: (agent: AgentDef)
         </small>
       </div>
       <div className="row wrap">
-        <button className="btn small" onClick={() => { actions.runAutomationNow(a.id); ui.toast(`«${a.name}» en marcha`); }}><Icon name="right" size={14} /> Ejecutar ahora</button>
+        <button className="btn small" onClick={() => {
+          const run = () => { actions.runAutomationNow(a.id); ui.toast(`«${a.name}» en marcha`); };
+          // El clic es un gesto del usuario: aprovecharlo para renovar el permiso de Google si hace falta.
+          if (a.kind === 'daily_assistant' && gcal.get().connected && !gcal.tokenValid()) gcal.connect().catch(() => {}).finally(run);
+          else run();
+        }}><Icon name="right" size={14} /> Ejecutar ahora</button>
         {last?.status === 'done' && <button className="btn small" onClick={() => ui.openSheet({ kind: 'task', id: last.id })}>Ver resultado</button>}
         {agent && <button className="icon-btn" aria-label={`Editar ${a.name}`} onClick={() => onEdit(agent)}><Icon name="settings" /></button>}
         <button className={`switch ${a.enabled ? 'on' : ''}`} role="switch" aria-checked={a.enabled} aria-label={`Activar ${a.name}`} onClick={() => actions.toggleAutomation(a.id)}><i /></button>

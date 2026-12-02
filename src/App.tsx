@@ -6,6 +6,7 @@ import { LocalBackend } from './data/backends/local';
 import { startSession, useStore } from './data/store';
 import { cloudConfigured, getSupabase } from './data/supabase';
 import { useDevice } from './hooks/useDevice';
+import { gcal } from './integrations/gcal';
 import { DesktopLayout } from './layouts/DesktopLayout';
 import { MobileLayout } from './layouts/MobileLayout';
 
@@ -54,6 +55,8 @@ export function App() {
   useEffect(() => {
     if (phase === 'app' && backendKind === null) { lsSet(MODE_KEY, null); setPhase('auth'); }
   }, [phase, backendKind]);
+
+  useEffect(() => { if (phase === 'app') gcal.preload(); }, [phase]);
 
   if (phase === 'boot') return <div className="boot" aria-busy="true"><span className="logo big" /></div>;
   if (phase === 'auth') return <><AuthScreen onLocal={startLocal} /><Toast /></>;

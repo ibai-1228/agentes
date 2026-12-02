@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityFeed } from '../components/Activity';
+import { CalendarBanner } from '../components/Calendar';
 import { Stat, SyncBadge } from '../components/common';
 import { Icon, type IconName } from '../components/Icon';
 import { SettingsPanel } from '../components/Settings';
@@ -64,6 +65,7 @@ function HomeTab({ go }: { go: (t: MobileTab) => void }) {
   const h = new Date().getHours();
   return (
     <div className="stack">
+      <CalendarBanner />
       <h1 className="hello">{h < 13 ? 'Buenos días' : h < 21 ? 'Buenas tardes' : 'Buenas noches'}, {s.display_name}</h1>
       <div className="stats">
         <Stat label="trabajando" value={stats.running} tone="lime" />

@@ -1,5 +1,6 @@
 import { useRef } from 'react';
 import { ActivityFeed } from '../components/Activity';
+import { CalendarBanner } from '../components/Calendar';
 import { AutomationsPanel } from '../components/Automations';
 import { Stat, SyncBadge } from '../components/common';
 import { Icon, type IconName } from '../components/Icon';
@@ -93,6 +94,7 @@ export function DesktopLayout() {
       <aside className="activity-panel" aria-label="Actividad">
         <h2><Icon name="activity" /> Actividad</h2>
         <div className="ap-scroll">
+          <CalendarBanner />
           <h3 className="h-sec">En curso y en cola</h3>
           <TaskList filter={isActive} limit={6} empty="Nada pendiente." />
           <h3 className="h-sec">Últimos eventos</h3>

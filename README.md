@@ -95,6 +95,8 @@ Las tareas que crees a mano también las resuelve la IA. Cada agente recuerda su
 - Modelo por defecto: Claude Opus 5.5 (se puede cambiar a Sonnet 5.5 o Haiku 5.5). Cada resultado muestra su coste aproximado. Con los horarios por defecto, el uso típico es de unos pocos dólares al mes.
 - Sin clave, los agentes no inventan nada: la tarea se marca como fallida con el aviso de activar la IA.
 
+**Google Calendar (asistente diario):** Perfil → Google Calendar. El asistente lee tus eventos de hoy y de los próximos 7 días y pone el plan del día en tu calendario como evento con aviso (un evento por día, sin duplicados entre dispositivos). Requiere crear una vez un «ID de cliente» gratuito en Google Cloud (los pasos están en la propia app). El permiso de Google dura 1 hora: si ha caducado a la hora del plan, se usan los últimos eventos leídos y el plan espera a que toques «Actualizar calendario». Funciona en el navegador y en la PWA instalada; en las apps Tauri/Capacitor el inicio de sesión de Google necesitaría configuración adicional.
+
 **Limitaciones actuales:**
 - Las automatizaciones se ejecutan mientras la app esté abierta en algún dispositivo (o en segundo plano). Si estaba cerrada a su hora, se ejecutan una vez al abrirla.
 - Los agentes no acceden a tu correo, calendario ni redes sociales: trabajan con lo que les cuentas en el formulario y con búsquedas web.

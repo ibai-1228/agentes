@@ -419,3 +419,12 @@ label.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(
 .md table { border-collapse: collapse; width: 100%; font-size: 14px; min-width: 520px; }
 .md th, .md td { padding: 6px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: normal; word-break: normal; }
 .md th { background: var(--panel-2); color: var(--yellow); font-weight: 600; }
+
+/* ===================== GOOGLE CALENDAR ===================== */
+.cal-banner { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; border-color: var(--sky); background: rgba(65, 166, 246, .1); }
+.cal-banner > span { display: flex; gap: 8px; align-items: center; flex: 1 1 200px; color: var(--white); }
+.cal-banner .icon { color: var(--sky); }
+details.setup { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+details.setup summary { cursor: pointer; font-weight: 600; color: var(--yellow); min-height: 32px; display: flex; align-items: center; }
+details.setup[open] summary { margin-bottom: 8px; }
+details.setup code { overflow-wrap: anywhere; }
