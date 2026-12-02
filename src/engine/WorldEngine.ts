@@ -1,7 +1,7 @@
-import type { Automation, ID, Quality, Room, Task, Worker } from '../data/types';
+import type { AgentKind, Automation, ID, Quality, Room, RoomKind, Task, Worker } from '../data/types';
 import { P } from './palette';
 import {
-  CH, CW, FRAME, LANES, PASSAGE_X, ROOM_COLORS, ROOM_H, ROOM_W, characterAtlas, deskSlots, roomCanvas, serverLeds, silhouetteAtlas,
+  CH, CW, FRAME, LANES, PASSAGE_X, ROOM_COLORS, ROOM_H, ROOM_W, characterAtlas, type Doors, deskSlots, roomCanvas, serverLeds, silhouetteAtlas,
   type DeskSlot, type Dir,
 } from './sprites';
 
@@ -26,22 +26,51 @@ export interface EngineData {
   selectedWorkerId: ID | null;
 }
 
+/** Punto de una ruta: sala + coordenadas locales (los cambios de sala son puertas). */
+interface PathPt { r: ID; x: number; y: number }
+interface Spot { roomId: ID; slot: DeskSlot }
+
 interface Actor {
   id: ID;
   roomId: ID;
-  x: number; y: number; // pies, coordenadas locales de la habitación
-  path: [number, number][];
+  x: number; y: number; // pies, coordenadas locales de la sala actual
+  path: PathPt[];
   dir: Dir;
   animT: number;
   wait: number;
   seated: boolean;
-  working: boolean;
-  slot: DeskSlot | null;
+  /** Su sala y escritorio de siempre. */
+  home: { roomId: ID; slot: DeskSlot | null };
+  /** Dónde tiene que trabajar ahora (estación de su sección) o null si está libre. */
+  job: Spot | null;
+  /** Dónde está sentado. */
+  seat: Spot | null;
   bubbleT: number;
   bubbleOk: boolean;
 }
 
-const GAP = 20; // separación entre habitaciones (px del mundo)
+/** Cada tipo de agente trabaja en su sección temática. */
+export const AGENT_ROOM_KIND: Partial<Record<AgentKind, RoomKind>> = {
+  daily_assistant: 'office', content_creator: 'library', lead_finder: 'server', video_creator: 'lounge', training_planner: 'lab',
+};
+type Dir4 = 'n' | 's' | 'e' | 'w';
+const EXIT: Record<Dir4, [number, number, number]> = { // x, y, carril
+  e: [ROOM_W - 2, LANES[1], 1], w: [2, LANES[1], 1], s: [PASSAGE_X, ROOM_H - 2, 2], n: [PASSAGE_X, 6, 0],
+};
+const ENTRY: Record<Dir4, [number, number]> = { e: [2, LANES[1]], w: [ROOM_W - 2, LANES[1]], s: [PASSAGE_X, 6], n: [PASSAGE_X, ROOM_H - 2] };
+const laneOf = (y: number) => LANES.reduce((bi, l, i) => (Math.abs(l - y) < Math.abs(LANES[bi] - y) ? i : bi), 0);
+/** Ruta dentro de una sala por los carriles y el pasillo central. */
+function localPath(fx: number, fy: number, tx: number, ty: number, tLane: number): [number, number][] {
+  const cl = laneOf(fy);
+  const pts: [number, number][] = [];
+  if (Math.abs(fy - LANES[cl]) > 0.5) pts.push([fx, LANES[cl]]);
+  if (cl !== tLane) pts.push([PASSAGE_X, LANES[cl]], [PASSAGE_X, LANES[tLane]]);
+  pts.push([tx, LANES[tLane]]);
+  if (Math.abs(ty - LANES[tLane]) > 0.5) pts.push([tx, ty]);
+  return pts;
+}
+
+const MARGIN = 16; // margen alrededor del edificio (las salas van pegadas)
 const SPEED = 26; // px/s
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 /** Evita ligaduras fi/fl de la fuente pixel (el canvas no permite desactivarlas). */
@@ -64,6 +93,10 @@ export class WorldEngine {
   };
   private actors = new Map<ID, Actor>();
   private origins = new Map<ID, { x: number; y: number }>();
+  private cells = new Map<ID, { c: number; r: number }>();
+  private cellRoom = new Map<string, ID>();
+  /** Estación (sala + escritorio) de cada automatización. */
+  private stations = new Map<ID, Spot>();
   private worldW = ROOM_W;
   private worldH = ROOM_H;
   private mode: ViewMode = 'world';
@@ -176,16 +209,72 @@ export class WorldEngine {
       let best = 1, bestZ = 0;
       for (let c = 1; c <= rooms.length; c++) {
         const rws = Math.ceil(rooms.length / c);
-        const z = Math.min(this.vw / (c * (ROOM_W + GAP) + GAP), this.vh / (rws * (ROOM_H + GAP) + GAP));
+        const z = Math.min(this.vw / (c * ROOM_W + MARGIN * 2), this.vh / (rws * ROOM_H + MARGIN * 2));
         if (z > bestZ + 1e-6) { bestZ = z; best = c; }
       }
       cols = best;
     }
+    this.cells.clear(); this.cellRoom.clear();
     rooms.forEach((r, i) => {
-      this.origins.set(r.id, { x: GAP + (i % cols) * (ROOM_W + GAP), y: GAP + Math.floor(i / cols) * (ROOM_H + GAP) });
+      const c = i % cols, rw = Math.floor(i / cols);
+      this.origins.set(r.id, { x: MARGIN + c * ROOM_W, y: MARGIN + rw * ROOM_H });
+      this.cells.set(r.id, { c, r: rw });
+      this.cellRoom.set(`${c},${rw}`, r.id);
     });
-    this.worldW = GAP + cols * (ROOM_W + GAP);
-    this.worldH = GAP + Math.ceil(rooms.length / cols) * (ROOM_H + GAP);
+    this.worldW = MARGIN * 2 + cols * ROOM_W;
+    this.worldH = MARGIN * 2 + Math.ceil(rooms.length / cols) * ROOM_H;
+    // Las rutas en curso dependían de la distribución anterior: replanificar.
+    for (const a of this.actors.values()) a.path = [];
+  }
+
+  private neighbor(id: ID, d: Dir4): ID | undefined {
+    const p = this.cells.get(id);
+    if (!p) return undefined;
+    const [dc, dr] = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] }[d];
+    return this.cellRoom.get(`${p.c + dc},${p.r + dr}`);
+  }
+
+  private doors(id: ID): Doors {
+    return { n: !!this.neighbor(id, 'n'), s: !!this.neighbor(id, 's'), e: !!this.neighbor(id, 'e'), w: !!this.neighbor(id, 'w') };
+  }
+
+  /** Secuencia de puertas para ir de una sala a otra (búsqueda en anchura). */
+  private roomRoute(from: ID, to: ID): [Dir4, ID][] | null {
+    if (from === to) return [];
+    const prev = new Map<ID, [ID, Dir4]>();
+    const q = [from];
+    const seen = new Set([from]);
+    while (q.length) {
+      const cur = q.shift()!;
+      for (const d of ['e', 'w', 's', 'n'] as Dir4[]) {
+        const nb = this.neighbor(cur, d);
+        if (!nb || seen.has(nb)) continue;
+        seen.add(nb); prev.set(nb, [cur, d]); q.push(nb);
+        if (nb === to) {
+          const out: [Dir4, ID][] = [];
+          for (let x: ID = to; x !== from; x = prev.get(x)![0]) out.unshift([prev.get(x)![1], x]);
+          return out;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Planifica la ruta de un personaje hasta un punto de cualquier sala, cruzando puertas. */
+  private planTo(a: Actor, roomId: ID, tx: number, ty: number, lane: number) {
+    let chain = this.roomRoute(a.roomId, roomId);
+    if (!chain) { a.roomId = roomId; a.x = PASSAGE_X; a.y = LANES[2]; chain = []; }
+    const pts: PathPt[] = [];
+    let cur = { r: a.roomId, x: a.x, y: a.y };
+    for (const [d, next] of chain) {
+      const [ex, ey, el] = EXIT[d];
+      for (const [x, y] of localPath(cur.x, cur.y, ex, ey, el)) pts.push({ r: cur.r, x, y });
+      const [nx, ny] = ENTRY[d];
+      pts.push({ r: next, x: nx, y: ny });
+      cur = { r: next, x: nx, y: ny };
+    }
+    for (const [x, y] of localPath(cur.x, cur.y, tx, ty, lane)) pts.push({ r: cur.r, x, y });
+    a.path = pts;
   }
 
   private fitZoomFor(w: number, h: number, margin: number) {
@@ -427,6 +516,26 @@ export class WorldEngine {
   private syncActors() {
     const running = new Map<ID, Task>();
     for (const t of this.data.tasks) if (t.status === 'running' && t.worker_id) running.set(t.worker_id, t);
+    const roomById = new Map(this.data.rooms.map((r) => [r.id, r]));
+    const firstOfKind = new Map<RoomKind, Room>();
+    for (const r of this.data.rooms) if (!firstOfKind.has(r.kind)) firstOfKind.set(r.kind, r);
+    const workerById = new Map(this.data.workers.map((w) => [w.id, w]));
+
+    // Estaciones: cada automatización tiene su escritorio en la sala de su sección.
+    this.stations.clear();
+    const perRoom = new Map<ID, Automation[]>();
+    for (const au of [...this.data.automations].sort((a, b) => a.id.localeCompare(b.id))) {
+      const kindRoom = AGENT_ROOM_KIND[au.kind as AgentKind];
+      const room = (kindRoom && firstOfKind.get(kindRoom)) || (au.worker_id ? roomById.get(workerById.get(au.worker_id)?.room_id ?? '') : undefined);
+      if (!room || !this.origins.has(room.id)) continue;
+      (perRoom.get(room.id) ?? perRoom.set(room.id, []).get(room.id)!).push(au);
+    }
+    for (const [roomId, list] of perRoom) {
+      const slots = deskSlots(roomById.get(roomId)!.kind);
+      list.forEach((au, i) => this.stations.set(au.id, { roomId, slot: slots[i % slots.length] }));
+    }
+
+    // Casa de cada trabajador (su sala y un escritorio, empezando por el final para no chocar con estaciones).
     const seen = new Set<ID>();
     const byRoom = new Map<ID, Worker[]>();
     for (const w of this.data.workers) {
@@ -434,77 +543,91 @@ export class WorldEngine {
       (byRoom.get(w.room_id) ?? byRoom.set(w.room_id, []).get(w.room_id)!).push(w);
     }
     for (const [roomId, ws] of byRoom) {
-      const room = this.data.rooms.find((r) => r.id === roomId)!;
-      const slots = deskSlots(room.kind);
+      const slots = deskSlots(roomById.get(roomId)!.kind);
       ws.sort((a, b) => a.id.localeCompare(b.id));
       ws.forEach((w, i) => {
         seen.add(w.id);
+        const homeSlot = slots.length ? slots[slots.length - 1 - (i % slots.length)] : null;
         let a = this.actors.get(w.id);
-        const working = running.has(w.id);
-        if (!a || a.roomId !== roomId) {
-          // entra por la puerta (o aparece en un sitio aleatorio al iniciar)
-          const fresh = !a;
+        if (!a) {
+          const lane = Math.floor(Math.random() * 3);
           a = {
-            id: w.id, roomId, x: fresh ? 20 + Math.random() * 150 : 96, y: fresh ? LANES[Math.floor(Math.random() * 3)] : 140,
-            path: [], dir: 'down', animT: Math.random() * 10, wait: Math.random() * 2, seated: false, working: false,
-            slot: null, bubbleT: 0, bubbleOk: true,
+            id: w.id, roomId, x: 20 + Math.random() * 150, y: LANES[lane], path: [], dir: 'down',
+            animT: Math.random() * 10, wait: Math.random() * 2, seated: false,
+            home: { roomId, slot: homeSlot }, job: null, seat: null, bubbleT: 0, bubbleOk: true,
           };
           this.actors.set(w.id, a);
         }
-        a.slot = slots[i % slots.length] ?? null;
-        if (a.working && !working) {
+        if (a.home.roomId !== roomId) a.path = []; // se ha mudado: irá andando a su nueva sala
+        a.home = { roomId, slot: homeSlot };
+        const task = running.get(w.id);
+        const job: Spot | null = task
+          ? (task.automation_id && this.stations.get(task.automation_id)) || (homeSlot ? { roomId, slot: homeSlot } : null)
+          : null;
+        if (a.job && !job) {
           const last = this.data.tasks.find((t) => t.worker_id === w.id && (t.status === 'done' || t.status === 'failed') && t.completed_at && Date.now() - Date.parse(t.completed_at) < 10_000);
           if (last) { a.bubbleT = 3; a.bubbleOk = last.status === 'done'; }
         }
-        if (working !== a.working) {
-          a.working = working;
-          a.path = []; a.wait = 0;
-          if (!working && a.seated) { a.seated = false; a.y = LANES[a.slot?.lane ?? 0]; }
-        }
+        const changed = (a.job?.roomId !== job?.roomId) || (a.job?.slot !== job?.slot);
+        a.job = job;
+        if (changed) { a.path = []; a.wait = 0; }
       });
     }
     for (const id of [...this.actors.keys()]) if (!seen.has(id)) this.actors.delete(id);
     this.kick();
   }
 
-  /** Ruta por pasillos: carril actual → pasillo central → carril destino. */
-  private route(a: Actor, tx: number, ty: number, tLane: number) {
-    const laneOf = (y: number) => LANES.reduce((bi, l, i) => (Math.abs(l - y) < Math.abs(LANES[bi] - y) ? i : bi), 0);
-    const cl = laneOf(a.y);
-    const path: [number, number][] = [];
-    if (Math.abs(a.y - LANES[cl]) > 0.5) path.push([a.x, LANES[cl]]);
-    if (cl !== tLane) { path.push([PASSAGE_X, LANES[cl]], [PASSAGE_X, LANES[tLane]]); }
-    path.push([tx, LANES[tLane]]);
-    if (Math.abs(ty - LANES[tLane]) > 0.5) path.push([tx, ty]);
-    a.path = path;
-  }
-
   private updateActors(dt: number) {
+    const rm = this.data.reduceMotion;
     for (const a of this.actors.values()) {
       a.animT += dt;
       if (a.bubbleT > 0) a.bubbleT -= dt;
-      if (a.seated) continue;
+
+      if (a.seated) {
+        if (a.job && a.seat && a.job.roomId === a.seat.roomId && a.job.slot === a.seat.slot) continue;
+        // levantarse
+        const s0 = a.seat!;
+        a.seated = false; a.seat = null; a.roomId = s0.roomId;
+        a.x = s0.slot.seatX; a.y = LANES[s0.slot.lane]; a.path = [];
+      }
+
       if (a.path.length) {
-        const [tx, ty] = a.path[0];
-        const dx = tx - a.x, dy = ty - a.y;
+        const p = a.path[0];
+        if (p.r !== a.roomId) { a.roomId = p.r; a.x = p.x; a.y = p.y; a.path.shift(); continue; } // cruzar una puerta
+        const dx = p.x - a.x, dy = p.y - a.y;
         const d = Math.hypot(dx, dy);
-        const step = SPEED * dt;
-        if (d <= step) { a.x = tx; a.y = ty; a.path.shift(); }
+        const step = SPEED * (a.job ? 1.35 : 1) * dt; // con trabajo van más deprisa
+        if (d <= step) { a.x = p.x; a.y = p.y; a.path.shift(); }
         else { a.x += (dx / d) * step; a.y += (dy / d) * step; }
         a.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
-        if (!a.path.length && a.working && a.slot && Math.abs(a.x - a.slot.seatX) < 1 && Math.abs(a.y - a.slot.seatY) < 1) a.seated = true;
         continue;
       }
-      if (a.working && a.slot) {
-        if (this.data.reduceMotion) { a.x = a.slot.seatX; a.y = a.slot.seatY; a.seated = true; continue; }
-        this.route(a, a.slot.seatX, a.slot.seatY, a.slot.lane);
+
+      if (a.job) {
+        const { roomId, slot } = a.job;
+        if (a.roomId === roomId && Math.abs(a.x - slot.seatX) < 1 && Math.abs(a.y - slot.seatY) < 1) { a.seated = true; a.seat = a.job; continue; }
+        if (rm) { a.roomId = roomId; a.x = slot.seatX; a.y = slot.seatY; a.seated = true; a.seat = a.job; continue; }
+        this.planTo(a, roomId, slot.seatX, slot.seatY, slot.lane);
         continue;
       }
-      a.wait -= dt;
+
+      // Libre: pasear por su sala y, de vez en cuando, visitar otra sección.
       a.dir = 'down';
-      if (a.wait <= 0 && !this.data.reduceMotion) {
-        const lane = Math.floor(Math.random() * LANES.length);
-        this.route(a, 14 + Math.random() * 164, LANES[lane], lane);
+      a.wait -= dt;
+      if (a.wait > 0) continue;
+      if (rm) { if (a.roomId !== a.home.roomId) { a.roomId = a.home.roomId; a.x = 20 + Math.random() * 150; a.y = LANES[1]; } continue; }
+      const lane = Math.floor(Math.random() * LANES.length);
+      const x = 14 + Math.random() * 164;
+      if (a.roomId !== a.home.roomId) {
+        this.planTo(a, a.home.roomId, x, LANES[lane], lane);
+        a.wait = 2 + Math.random() * 4;
+      } else if (Math.random() < 0.18 && this.data.rooms.length > 1) {
+        const others = this.data.rooms.filter((r) => r.id !== a.roomId && this.origins.has(r.id));
+        const visit = others[Math.floor(Math.random() * others.length)];
+        this.planTo(a, visit.id, x, LANES[lane], lane);
+        a.wait = 5 + Math.random() * 6; // se queda un rato de visita
+      } else {
+        this.planTo(a, a.roomId, x, LANES[lane], lane);
         a.wait = 2 + Math.random() * 5;
       }
     }
@@ -576,7 +699,7 @@ export class WorldEngine {
       const o = this.origins.get(r.id)!;
       if (o.x > vx1 || o.x + ROOM_W < vx0 || o.y > vy1 || o.y + ROOM_H < vy0) continue; // culling
       visibleRooms.push(r);
-      g.drawImage(roomCanvas(r), o.x, o.y);
+      g.drawImage(roomCanvas(r, this.doors(r.id)), o.x, o.y);
       serverLeds(r.kind).forEach(([lx, ly], i) => {
         g.fillStyle = (blink + i * 7) % 5 === 0 ? P.red : (blink + i) % 3 ? P.lime : '#1f5f2f';
         g.fillRect(o.x + lx, o.y + ly, 2, 1);
@@ -622,12 +745,12 @@ export class WorldEngine {
       const x = Math.round(o.x + a.x - CW / 2), y = Math.round(o.y + a.y - CH);
       const atlas = characterAtlas(w);
       const sel = this.data.selectedWorkerId === a.id;
-      if (a.seated && a.slot) {
+      if (a.seated && a.seat) {
         // pantalla encendida + personaje sentado (medio cuerpo detrás de la mesa)
         g.fillStyle = Math.floor(this.time * 3) % 2 ? P.cyan : P.sky;
-        g.fillRect(o.x + a.slot.x + 3, o.y + a.slot.y - 7, 9, 6);
+        g.fillRect(o.x + a.seat.slot.x + 3, o.y + a.seat.slot.y - 7, 9, 6);
         const f = Math.floor(a.animT * 6) % 2 ? FRAME.typeA : FRAME.typeB;
-        const top = Math.round(o.y + a.slot.y - 13);
+        const top = Math.round(o.y + a.seat.slot.y - 13);
         if (sel) this.outline(g, w, f, x, top, 13);
         g.drawImage(atlas, f * CW, 0, CW, 13, x, top, CW, 13);
       } else {
@@ -639,7 +762,7 @@ export class WorldEngine {
         if (sel) this.outline(g, w, f, x, y + bob, CH - bob);
         g.drawImage(atlas, f * CW, 0, CW, CH - bob, x, y + bob, CW, CH - bob);
       }
-      const headY = a.seated && a.slot ? o.y + a.slot.y - 13 : y;
+      const headY = a.seated && a.seat ? o.y + a.seat.slot.y - 13 : y;
       const task = running.get(a.id);
       if (task?.started_at) {
         const p = clamp((now - Date.parse(task.started_at)) / task.duration_ms, 0, 0.95);
@@ -694,7 +817,7 @@ export class WorldEngine {
         const w = workersById.get(a.id);
         const o = this.origins.get(a.roomId)!;
         if (!w) continue;
-        const feetY = a.seated && a.slot ? o.y + a.slot.y + 14 : o.y + a.y;
+        const feetY = a.seated && a.seat ? o.y + a.seat.slot.y + 14 : o.y + a.y;
         const [sx, sy] = toScreen(o.x + a.x, feetY);
         const nm = noLig(w.name);
         const tw = g.measureText(nm).width;
@@ -720,7 +843,7 @@ export class WorldEngine {
    */
   private drawStations(
     g: CanvasRenderingContext2D, toScreen: (x: number, y: number) => number[],
-    visibleRooms: Room[], workersById: Map<ID, Worker>, now: number,
+    visibleRooms: Room[], _workersById: Map<ID, Worker>, now: number,
   ) {
     if (this.cam.z < 1.3 || !this.data.automations.length) return;
     const visible = new Set(visibleRooms.map((r) => r.id));
@@ -733,16 +856,16 @@ export class WorldEngine {
     }
     const fs = Math.round(clamp(this.cam.z * 3.3, 9, 14));
     const pad = Math.round(fs * 0.5);
-    const stackCount = new Map<ID, number>();
+    const stackCount = new Map<string, number>();
     const placed: [number, number, number, number][] = [];
     const hits = (x: number, y: number, w: number, h: number) => placed.some(([a, b, c, d]) => x < a + c + 4 && a < x + w + 4 && y < b + d + 4 && b < y + h + 4);
     for (const a of this.data.automations) {
-      const w = a.worker_id ? workersById.get(a.worker_id) : undefined;
-      const actor = w ? this.actors.get(w.id) : undefined;
-      if (!w || !actor?.slot || !visible.has(actor.roomId)) continue;
-      const o = this.origins.get(actor.roomId)!;
-      const k = stackCount.get(w.id) ?? 0;
-      stackCount.set(w.id, k + 1);
+      const st = this.stations.get(a.id);
+      if (!st || !visible.has(st.roomId)) continue;
+      const o = this.origins.get(st.roomId)!;
+      const skey = `${st.roomId}:${st.slot.x}:${st.slot.y}`;
+      const k = stackCount.get(skey) ?? 0;
+      stackCount.set(skey, k + 1);
       const done = doneBy.get(a.id) ?? 0;
       const level = 1 + Math.floor(done / 3);
       const run = runningBy.get(a.id);
@@ -756,7 +879,7 @@ export class WorldEngine {
       const badgeW = g.measureText(badge).width + pad * 1.4;
       const w2 = Math.round(Math.max(nameW + pad * 3, badgeW + fs * 5) + pad);
       const h2 = Math.round(fs * 2.9 + pad);
-      const [cx, cy] = toScreen(o.x + actor.slot.x + 14, o.y + actor.slot.y + 17);
+      const [cx, cy] = toScreen(o.x + st.slot.x + 14, o.y + st.slot.y + 17);
       const [rl, , rr] = [...toScreen(o.x + 4, 0), ...toScreen(o.x + ROOM_W - 4, 0)];
       const x = Math.round(clamp(cx - w2 / 2, rl, Math.max(rl, rr - w2)));
       const nameGap = this.data.showNames ? Math.round(clamp(this.cam.z * 3.2, 10, 13)) + 10 : 2; // no tapar el nombre del trabajador

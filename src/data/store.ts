@@ -7,6 +7,7 @@ import { runAgent } from '../ai/run';
 import { formatResult } from '../ai/format';
 import { aiPrefs } from '../ai/settings';
 import { plainText, section } from '../components/Markdown';
+import { THEME_NAMES } from '../engine/sprites';
 import { eventsToText, gcal } from '../integrations/gcal';
 import { generateResult, hash } from './results';
 import { seedSnapshot } from './seed';
@@ -121,6 +122,7 @@ export async function startSession(b: Backend, email: string | null) {
   // 3) Carga autoritativa del servidor.
   await refresh();
   if (!Object.keys(get().rooms).length) await seed();
+  renameDefaultRooms();
   set({ ready: true });
 
   runnerTimer = setInterval(runnerTick, 1000);
@@ -202,6 +204,16 @@ export async function importLocalData(): Promise<number> {
   }
   try { localStorage.setItem('pw-imported', userId); } catch { /* */ }
   return n;
+}
+
+/** Salas con el nombre antiguo por defecto → nombre de su temática (las renombradas a mano no se tocan). */
+const OLD_DEFAULT_NAMES: Record<Room['kind'], string> = {
+  office: 'Oficina', lab: 'Laboratorio', server: 'Sala de servidores', library: 'Biblioteca', lounge: 'Zona de descanso',
+};
+function renameDefaultRooms() {
+  for (const r of Object.values(get().rooms)) {
+    if (r.name === OLD_DEFAULT_NAMES[r.kind]) put('rooms', { ...r, name: THEME_NAMES[r.kind] });
+  }
 }
 
 async function seed() {

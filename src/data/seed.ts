@@ -8,13 +8,13 @@ export function seedSnapshot(user_id: string, t: string): Snapshot {
   const s = emptySnapshot();
   const id = (x: string) => `${user_id}:${x}`;
   const rooms = [
-    ['office', 'Oficina'], ['lab', 'Laboratorio'], ['server', 'Sala de servidores'],
-    ['library', 'Biblioteca'], ['lounge', 'Zona de descanso'], ['office', 'Despacho'],
+    ['office', 'Cuartel general'], ['lab', 'Isla de los dinosaurios'], ['server', 'Cueva del murciélago'],
+    ['library', 'Escuela de magia'], ['lounge', 'Garaje del tiempo'], ['office', 'Despacho'],
   ] as const;
   s.rooms = rooms.map(([kind, name], i) => ({ id: id(`room-${i}`), user_id, name, kind, position: i, updated_at: t }));
   const workers: [string, string, number][] = [
-    ['Ada', 'Asistente personal', 0], ['Bruno', 'Creador de contenido', 0], ['Carla', 'Investigadora comercial', 1],
-    ['Dani', 'Productor de vídeo', 2], ['Eva', 'Entrenadora personal', 3], ['Fede', 'Asistente', 4],
+    ['Ada', 'Asistente personal', 0], ['Bruno', 'Creador de contenido', 3], ['Carla', 'Investigadora comercial', 2],
+    ['Dani', 'Productor de vídeo', 4], ['Eva', 'Entrenadora personal', 1], ['Fede', 'Asistente', 5],
   ];
   s.workers = workers.map(([name, role, r], i) => ({
     id: id(`worker-${i}`), user_id, name, role, room_id: id(`room-${r}`), level: 1, tasks_done: 0,
