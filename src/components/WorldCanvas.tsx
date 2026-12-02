@@ -45,7 +45,8 @@ export const WorldCanvas = forwardRef<WorldHandle, Props>(function WorldCanvas({
 
   useEffect(() => { engine.current?.setMode(mode, roomId ?? null); }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { engine.current?.setData({ rooms }); }, [rooms]);
-  useEffect(() => { engine.current?.setData({ workers, tasks }); }, [workers, tasks]);
+  const automations = useStore((s) => s.automations);
+  useEffect(() => { engine.current?.setData({ workers, tasks, automations: Object.values(automations) }); }, [workers, tasks, automations]);
   useEffect(() => {
     engine.current?.setData({ quality: settings.quality, showNames: settings.show_names, showFps: settings.show_fps, reduceMotion: settings.reduce_motion });
   }, [settings.quality, settings.show_names, settings.show_fps, settings.reduce_motion]);

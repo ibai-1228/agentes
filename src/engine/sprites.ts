@@ -138,6 +138,11 @@ const THEMES: Record<RoomKind, { wall: string; trim: string; floorA: string; flo
   lounge: { wall: '#ffcd75', trim: '#ef7d57', floorA: '#38b764', floorB: '#2fa058', pattern: 'carpet' },
 };
 
+/** Color identificativo de cada sección (leyenda, títulos y carteles). */
+export const ROOM_COLORS: Record<RoomKind, string> = {
+  office: P.orange, lab: P.cyan, server: P.sky, library: P.red, lounge: P.green,
+};
+
 const roomCache = new Map<string, HTMLCanvasElement>();
 
 /** Capa estática de la habitación, pre-renderizada a 1× (192×144 px). */

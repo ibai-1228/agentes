@@ -6,6 +6,7 @@ import { Stat, SyncBadge } from '../components/common';
 import { Icon, type IconName } from '../components/Icon';
 import { SettingsPanel } from '../components/Settings';
 import { SheetHost } from '../components/SheetHost';
+import { SectionLegend } from '../components/SectionLegend';
 import { HistoryPanel, TaskList, TasksPanel, isActive } from '../components/Tasks';
 import { WorkerDock, WorkersPanel } from '../components/Workers';
 import { WorldCanvas, type WorldHandle } from '../components/WorldCanvas';
@@ -68,6 +69,7 @@ export function DesktopLayout() {
 
         <div className="map-wrap">
           <WorldCanvas ref={world} mode="world" label="Mapa de la oficina: arrastra para moverte, rueda para hacer zoom, clic en un trabajador para abrirlo" />
+          <SectionLegend onFocus={(id) => world.current?.focusRoom(id)} />
           <p className="map-hint">Arrastra para moverte · rueda para zoom · doble clic en una sala para acercarte</p>
           {section !== 'map' && (
             <section className="section-panel" aria-label={NAV.find((n) => n.id === section)?.label}>

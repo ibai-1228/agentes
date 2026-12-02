@@ -1,7 +1,7 @@
-import type { ID, Quality, Room, Task, Worker } from '../data/types';
+import type { Automation, ID, Quality, Room, Task, Worker } from '../data/types';
 import { P } from './palette';
 import {
-  CH, CW, FRAME, LANES, PASSAGE_X, ROOM_H, ROOM_W, characterAtlas, deskSlots, roomCanvas, serverLeds, silhouetteAtlas,
+  CH, CW, FRAME, LANES, PASSAGE_X, ROOM_COLORS, ROOM_H, ROOM_W, characterAtlas, deskSlots, roomCanvas, serverLeds, silhouetteAtlas,
   type DeskSlot, type Dir,
 } from './sprites';
 
@@ -18,6 +18,7 @@ export interface EngineData {
   rooms: Room[];
   workers: Worker[];
   tasks: Task[];
+  automations: Automation[];
   quality: Quality;
   showNames: boolean;
   showFps: boolean;
@@ -59,7 +60,7 @@ const noLig = (s: string) => s.replace(/f(?=[ilt])/g, 'f\u200C');
 export class WorldEngine {
   private ctx: CanvasRenderingContext2D;
   private data: EngineData = {
-    rooms: [], workers: [], tasks: [], quality: 'auto', showNames: true, showFps: false, reduceMotion: false, selectedWorkerId: null,
+    rooms: [], workers: [], tasks: [], automations: [], quality: 'auto', showNames: true, showFps: false, reduceMotion: false, selectedWorkerId: null,
   };
   private actors = new Map<ID, Actor>();
   private origins = new Map<ID, { x: number; y: number }>();
@@ -582,6 +583,31 @@ export class WorldEngine {
       });
     }
 
+    // Título grande de cada sección, en el suelo y por debajo de los personajes.
+    const bigTitles = ROOM_W * cam.z >= (this.mode === 'room' ? 220 : 340);
+    if (bigTitles) {
+      g.setTransform(rs, 0, 0, rs, 0, 0);
+      g.imageSmoothingEnabled = true;
+      g.textBaseline = 'middle';
+      const toScreen = (wx: number, wy: number) => [(ox / rs) + wx * cam.z, (oy / rs) + wy * cam.z];
+      const ts = Math.round(clamp(ROOM_W * cam.z * 0.07, 16, 44));
+      g.font = `700 ${ts}px "Pixelify Sans", system-ui, sans-serif`;
+      g.textAlign = 'center';
+      for (const r of visibleRooms) {
+        const o = this.origins.get(r.id)!;
+        const [sx, sy] = toScreen(o.x + ROOM_W / 2, o.y + 54);
+        const name = noLig(r.name.toUpperCase());
+        g.fillStyle = 'rgba(10,11,20,0.55)';
+        g.fillText(name, Math.round(sx + 2), Math.round(sy + 3));
+        g.fillStyle = 'rgba(244,244,244,0.92)';
+        g.fillText(name, Math.round(sx), Math.round(sy));
+        const tw = g.measureText(name).width;
+        g.fillStyle = ROOM_COLORS[r.kind];
+        g.fillRect(Math.round(sx - tw / 2), Math.round(sy + ts * 0.62), Math.round(tw), Math.max(2, Math.round(ts / 10)));
+      }
+      g.setTransform(s, 0, 0, s, ox, oy);
+      g.imageSmoothingEnabled = false;
+    }
     const visibleIds = new Set(visibleRooms.map((r) => r.id));
     const actors = [...this.actors.values()].filter((a) => visibleIds.has(a.roomId)).sort((a, b) => a.y - b.y);
     const running = new Map<ID, Task>();
@@ -641,8 +667,11 @@ export class WorldEngine {
     g.textBaseline = 'middle';
     const toScreen = (wx: number, wy: number) => [(ox / rs) + wx * cam.z, (oy / rs) + wy * cam.z];
     const labelSize = Math.round(clamp(cam.z * 4.2, 10, 15));
+
+    this.drawStations(g, toScreen, visibleRooms, workersById, now);
+
     g.font = `600 ${labelSize}px "Pixelify Sans", system-ui, sans-serif`;
-    for (const r of this.mode === 'world' ? visibleRooms : []) {
+    for (const r of this.mode === 'world' && !bigTitles ? visibleRooms : []) {
       const o = this.origins.get(r.id)!;
       const [sx, sy] = toScreen(o.x + ROOM_W / 2, o.y);
       const name = noLig(r.name);
@@ -651,6 +680,8 @@ export class WorldEngine {
       const h = labelSize + 8;
       g.fillStyle = 'rgba(26,28,44,0.88)';
       g.fillRect(Math.round(sx - tw / 2 - 8), Math.round(sy - h / 2), Math.round(tw + 16), h);
+      g.fillStyle = ROOM_COLORS[r.kind];
+      g.fillRect(Math.round(sx - tw / 2 - 8), Math.round(sy + h / 2 - 2), Math.round(tw + 16), 2);
       g.fillStyle = P.yellow;
       g.textAlign = 'center';
       g.fillText(name, Math.round(sx), Math.round(sy + 1));
@@ -680,6 +711,80 @@ export class WorldEngine {
       g.fillStyle = P.lime;
       g.fillText(`${this.fps.toFixed(0)} fps · ${rs}x · ${actors.length}/${this.actors.size}`, 12, 16);
     }
+  }
+
+  /**
+   * Estaciones de trabajo: un cartel por automatización junto al escritorio del
+   * trabajador que la hace, con su nombre, nivel (sube con cada ejecución
+   * completada) y una barra de progreso mientras trabaja.
+   */
+  private drawStations(
+    g: CanvasRenderingContext2D, toScreen: (x: number, y: number) => number[],
+    visibleRooms: Room[], workersById: Map<ID, Worker>, now: number,
+  ) {
+    if (this.cam.z < 1.3 || !this.data.automations.length) return;
+    const visible = new Set(visibleRooms.map((r) => r.id));
+    const doneBy = new Map<ID, number>();
+    const runningBy = new Map<ID, Task>();
+    for (const t of this.data.tasks) {
+      if (!t.automation_id) continue;
+      if (t.status === 'done') doneBy.set(t.automation_id, (doneBy.get(t.automation_id) ?? 0) + 1);
+      if (t.status === 'running') runningBy.set(t.automation_id, t);
+    }
+    const fs = Math.round(clamp(this.cam.z * 3.3, 9, 14));
+    const pad = Math.round(fs * 0.5);
+    const stackCount = new Map<ID, number>();
+    const placed: [number, number, number, number][] = [];
+    const hits = (x: number, y: number, w: number, h: number) => placed.some(([a, b, c, d]) => x < a + c + 4 && a < x + w + 4 && y < b + d + 4 && b < y + h + 4);
+    for (const a of this.data.automations) {
+      const w = a.worker_id ? workersById.get(a.worker_id) : undefined;
+      const actor = w ? this.actors.get(w.id) : undefined;
+      if (!w || !actor?.slot || !visible.has(actor.roomId)) continue;
+      const o = this.origins.get(actor.roomId)!;
+      const k = stackCount.get(w.id) ?? 0;
+      stackCount.set(w.id, k + 1);
+      const done = doneBy.get(a.id) ?? 0;
+      const level = 1 + Math.floor(done / 3);
+      const run = runningBy.get(a.id);
+      const progress = run?.started_at ? clamp((now - Date.parse(run.started_at)) / run.duration_ms, 0, 0.95) : (done % 3) / 3;
+
+      g.font = `600 ${fs}px "Pixelify Sans", system-ui, sans-serif`;
+      const name = noLig(a.name.length > 22 ? `${a.name.slice(0, 21)}…` : a.name);
+      const badge = `NV ${level}`;
+      const nameW = g.measureText(name).width;
+      g.font = `700 ${fs - 1}px "Pixelify Sans", system-ui, sans-serif`;
+      const badgeW = g.measureText(badge).width + pad * 1.4;
+      const w2 = Math.round(Math.max(nameW + pad * 3, badgeW + fs * 5) + pad);
+      const h2 = Math.round(fs * 2.9 + pad);
+      const [cx, cy] = toScreen(o.x + actor.slot.x + 14, o.y + actor.slot.y + 17);
+      const [rl, , rr] = [...toScreen(o.x + 4, 0), ...toScreen(o.x + ROOM_W - 4, 0)];
+      const x = Math.round(clamp(cx - w2 / 2, rl, Math.max(rl, rr - w2)));
+      const nameGap = this.data.showNames ? Math.round(clamp(this.cam.z * 3.2, 10, 13)) + 10 : 2; // no tapar el nombre del trabajador
+      let y = Math.round(cy + nameGap + k * (h2 + 4));
+      for (let guard = 0; guard < 12 && hits(x, y, w2, h2); guard++) y += h2 + 4; // apilar si choca con otro cartel
+      placed.push([x, y, w2, h2]);
+
+      g.fillStyle = 'rgba(16,18,34,0.9)'; g.fillRect(x, y, w2, h2);
+      g.strokeStyle = run ? P.lime : '#3d4570'; g.lineWidth = 2; g.strokeRect(x + 1, y + 1, w2 - 2, h2 - 2);
+      // estado + nombre
+      g.fillStyle = !a.enabled ? P.slate : run ? P.lime : P.sky;
+      g.fillRect(x + pad, Math.round(y + pad + fs * 0.5 - 3), 6, 6);
+      g.font = `600 ${fs}px "Pixelify Sans", system-ui, sans-serif`;
+      g.textAlign = 'left'; g.textBaseline = 'middle';
+      g.fillStyle = a.enabled ? P.cyan : P.silver;
+      g.fillText(name, x + pad + 10, Math.round(y + pad + fs * 0.55));
+      // nivel
+      const by = Math.round(y + pad + fs * 1.25);
+      g.fillStyle = P.yellow; g.fillRect(x + pad, by, Math.round(badgeW), fs + 2);
+      g.font = `700 ${fs - 1}px "Pixelify Sans", system-ui, sans-serif`;
+      g.fillStyle = P.ink; g.fillText(badge, x + pad + pad * 0.7, by + (fs + 2) / 2 + 1);
+      // barra
+      const bx = Math.round(x + pad * 2 + badgeW), bw = Math.max(10, x + w2 - pad - bx), bh = Math.max(4, Math.round(fs * 0.45));
+      const byy = Math.round(by + (fs + 2) / 2 - bh / 2);
+      g.fillStyle = P.night; g.fillRect(bx, byy, bw, bh);
+      g.fillStyle = run ? P.lime : P.sky; g.fillRect(bx, byy, Math.round(bw * progress), bh);
+    }
+    g.textBaseline = 'middle';
   }
 
   private outline(g: CanvasRenderingContext2D, w: Worker, f: number, x: number, y: number, h: number) {

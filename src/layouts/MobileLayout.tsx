@@ -7,6 +7,7 @@ import { SettingsPanel } from '../components/Settings';
 import { SheetHost } from '../components/SheetHost';
 import { HistoryPanel, TaskList, TasksPanel, isActive } from '../components/Tasks';
 import { WorkerDock } from '../components/Workers';
+import { ROOM_COLORS } from '../engine/sprites';
 import { WorldCanvas, type WorldHandle } from '../components/WorldCanvas';
 import { useSettings } from '../data/store';
 import { useRooms, useStats } from '../data/selectors';
@@ -134,7 +135,7 @@ function RoomsTab() {
       {!fullscreen && (
         <div className="room-chips" ref={chips} role="tablist" aria-label="Habitaciones">
           {rooms.map((r) => (
-            <button key={r.id} role="tab" aria-selected={r.id === current.id} className={r.id === current.id ? 'on' : ''} onClick={() => setRoomId(r.id)}>{r.name}</button>
+            <button key={r.id} role="tab" aria-selected={r.id === current.id} className={r.id === current.id ? 'on' : ''} onClick={() => setRoomId(r.id)}><i className="chip-dot" style={{ background: ROOM_COLORS[r.kind] }} />{r.name}</button>
           ))}
         </div>
       )}
