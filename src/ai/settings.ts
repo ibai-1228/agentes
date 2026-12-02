@@ -20,6 +20,9 @@ interface AiPrefs {
   model: ModelId;       // Anthropic
   geminiKey: string;
   geminiModel: string;  // detectado automáticamente
+  /** ¿Incluye tu clave la búsqueda de Google? (en el plan gratuito suele no estar) */
+  geminiSearch: 'unknown' | 'yes' | 'no';
+  geminiSearchCheckedAt: number;
   spentUsd: number;
   spentMonth: string;
 }
@@ -35,6 +38,7 @@ function load(): AiPrefs {
     provider: raw.provider ?? ((raw.apiKey ?? '').trim().length > 20 ? 'anthropic' : 'gemini'),
     apiKey: raw.apiKey ?? '', model: raw.model ?? 'claude-opus-5-5',
     geminiKey: raw.geminiKey ?? '', geminiModel: raw.geminiModel ?? DEFAULT_GEMINI_MODEL,
+    geminiSearch: raw.geminiSearch ?? 'unknown', geminiSearchCheckedAt: raw.geminiSearchCheckedAt ?? 0,
     spentUsd: raw.spentMonth === m ? raw.spentUsd ?? 0 : 0, spentMonth: m,
   };
 }
@@ -57,7 +61,8 @@ export const aiPrefs = {
   setProvider: (provider: Provider) => save({ provider }),
   setKey: (apiKey: string) => save({ apiKey: apiKey.trim() }),
   setModel: (model: ModelId) => save({ model }),
-  setGeminiKey: (geminiKey: string) => save({ geminiKey: geminiKey.trim(), geminiModel: DEFAULT_GEMINI_MODEL }),
+  setGeminiKey: (geminiKey: string) => save({ geminiKey: geminiKey.trim(), geminiModel: DEFAULT_GEMINI_MODEL, geminiSearch: 'unknown', geminiSearchCheckedAt: 0 }),
+  setGeminiSearch: (v: 'yes' | 'no') => save({ geminiSearch: v, geminiSearchCheckedAt: Date.now() }),
   setGeminiModel: (geminiModel: string) => save({ geminiModel }),
   addSpend: (usd: number) => { const m = month(); save({ spentUsd: (prefs.spentMonth === m ? prefs.spentUsd : 0) + usd, spentMonth: m }); },
 };

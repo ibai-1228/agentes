@@ -170,10 +170,15 @@ function AiCard() {
       {has && (
         <>
           {gem ? (
+            <>
             <div className="setting">
-              <span><b>Modelo</b><small>Se elige automáticamente el mejor modelo gratuito de tu clave.</small></span>
+              <span><b>Modelo</b><small>Se elige automáticamente; si uno está saturado, se usa otro.</small></span>
               <code>{prefs.geminiModel}</code>
             </div>
+            {prefs.geminiSearch === 'no' && (
+              <p className="note">Tu clave gratuita no incluye la búsqueda de Google: los agentes trabajan sin internet (el buscador de clientes no podrá encontrar empresas reales). Para búsquedas, usa Claude o activa la facturación en Google AI Studio.</p>
+            )}
+            </>
           ) : (
             <>
               <div className="setting">
