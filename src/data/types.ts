@@ -103,6 +103,8 @@ export interface Settings extends Row {
   /** Zona horaria IANA del usuario (para que el servidor ejecute a SU hora). */
   timezone?: string;
   /** Últimos eventos de Google Calendar, para que el servidor prepare el plan con todo cerrado. */
+  /** Clave pública de notificaciones push (generada en tu dispositivo). */
+  vapid_public?: string | null;
   calendar_cache?: { fetchedAt: number; events: { summary: string; start: string; end: string; allDay: boolean; location?: string }[] } | null;
 }
 

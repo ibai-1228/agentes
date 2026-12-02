@@ -17,7 +17,7 @@ import { formatResult } from '../src/ai/format';
 import { hash } from '../src/data/results';
 import type { Activity, Automation, AgentKind, Settings, Task, Worker } from '../src/data/types';
 import { calendarForPrompt } from '../src/integrations/calendar-text';
-import { VAPID_PUBLIC_KEY } from '../src/integrations/push-config';
+import { createECDH } from 'node:crypto';
 
 const env = (k: string) => (process.env[k] ?? '').trim();
 const SUPABASE_URL = env('SUPABASE_URL');
@@ -207,7 +207,10 @@ interface PushRow { id: string; user_id: string; subscription: webpush.PushSubsc
 
 async function sendNotifications() {
   if (!VAPID_PRIVATE) { log('Sin VAPID_PRIVATE_KEY: no se envían notificaciones push.'); return; }
-  webpush.setVapidDetails(APP_URL, VAPID_PUBLIC_KEY, VAPID_PRIVATE);
+  // La clave pública se deriva de la privada: solo hace falta guardar un secreto.
+  const ecdh = createECDH('prime256v1');
+  ecdh.setPrivateKey(Buffer.from(VAPID_PRIVATE, 'base64url'));
+  webpush.setVapidDetails(APP_URL, ecdh.getPublicKey().toString('base64url'), VAPID_PRIVATE);
   const since = new Date(Date.now() - 36 * 3_600_000).toISOString();
   const toNotify = await must<Task[]>(sb.from('tasks').select('*').eq('notified', false).in('status', ['done', 'failed'])
     .not('automation_id', 'is', null).gte('completed_at', since), 'avisos');

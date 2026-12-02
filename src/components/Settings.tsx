@@ -10,6 +10,7 @@ import { CalendarCard } from './Calendar';
 import { importLocalData, localDataSummary } from '../data/store';
 import { cloudConfigured } from '../data/supabase';
 import { disablePush, enablePush, testLocalNotification, usePushStatus } from '../integrations/push';
+import { generateVapidKeys } from '../integrations/push-config';
 import { Icon } from './Icon';
 
 type BIPEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
@@ -222,8 +223,50 @@ function AiCard() {
   );
 }
 
+/** Enlace a «Nuevo secreto» del repositorio de GitHub donde está publicada la app. */
+function githubSecretsUrl() {
+  const owner = location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '';
+  const repo = location.pathname.split('/').filter(Boolean)[0] ?? '';
+  return owner && repo ? `https://github.com/${owner}/${repo}/settings/secrets/actions/new` : 'https://github.com';
+}
+
+function VapidSetup({ onStart, onDone }: { onStart: () => void; onDone: () => void }) {
+  const [priv, setPriv] = useState('');
+  const create = async () => {
+    const k = await generateVapidKeys();
+    onStart(); // mantener el panel abierto hasta que confirmes que guardaste la clave
+    setPriv(k.privateKey);
+    actions.updateSettings({ vapid_public: k.publicKey });
+  };
+  if (!priv) {
+    return (
+      <div className="note">
+        <b>Paso único:</b> crea las claves de tus avisos (solo una vez, desde cualquier dispositivo).
+        <div className="row wrap" style={{ marginTop: 8 }}><button className="btn primary" onClick={() => void create()}>Crear claves de avisos</button></div>
+      </div>
+    );
+  }
+  return (
+    <div className="note">
+      <ol className="steps">
+        <li>Copia esta <b>clave secreta</b> (no la compartas con nadie):
+          <div className="row wrap" style={{ marginTop: 6 }}>
+            <input readOnly value={priv} onFocus={(e) => e.currentTarget.select()} aria-label="Clave secreta de avisos" style={{ flex: '1 1 220px' }} />
+            <button className="btn" onClick={async () => { try { await navigator.clipboard.writeText(priv); ui.toast('Copiada'); } catch { ui.toast('Selecciónala y cópiala a mano'); } }}>Copiar</button>
+          </div>
+        </li>
+        <li>Abre <a href={githubSecretsUrl()} target="_blank" rel="noopener noreferrer">GitHub → nuevo secreto</a>. En <b>Name</b> escribe <code>VAPID_PRIVATE_KEY</code>, en <b>Secret</b> pega la clave y pulsa <b>Add secret</b>.</li>
+        <li>Vuelve aquí y pulsa «Activar avisos en este dispositivo».</li>
+      </ol>
+      <button className="btn" onClick={() => { setPriv(''); onDone(); }}>Ya la he guardado en GitHub</button>
+    </div>
+  );
+}
+
 function PushCard() {
   const userId = useStore((st) => st.userId);
+  const settings = useSettings();
+  const [showKeys, setShowKeys] = useState(false);
   const [status, refresh] = usePushStatus();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -250,10 +293,11 @@ function PushCard() {
       )}
       {status === 'unsupported' && <p className="note">Este navegador no admite notificaciones push. En iPhone usa Safari con la app instalada; en Android, Chrome.</p>}
       {status === 'denied' && <p className="note err">Las notificaciones están bloqueadas. Actívalas en Ajustes del móvil → Notificaciones → PIXEL WORKERS.</p>}
+      {(!settings.vapid_public || showKeys) && <VapidSetup onStart={() => setShowKeys(true)} onDone={() => setShowKeys(false)} />}
       {status === 'on' && <p className="note ok">Avisos activados en este dispositivo.</p>}
       <div className="row wrap">
         {(status === 'off' || status === 'denied') && (
-          <button className="btn primary big" disabled={busy || !userId} onClick={() => void run(() => enablePush(userId!), '¡Listo! Te avisaremos aquí cuando terminen tus automatizaciones.')}>
+          <button className="btn primary big" disabled={busy || !userId || !settings.vapid_public || showKeys} onClick={() => void run(() => enablePush(userId!, settings.vapid_public!), '¡Listo! Te avisaremos aquí cuando terminen tus automatizaciones.')}>
             {busy ? 'Activando…' : 'Activar avisos en este dispositivo'}
           </button>
         )}
@@ -261,6 +305,7 @@ function PushCard() {
           <>
             <button className="btn" disabled={busy} onClick={() => void run(testLocalNotification, 'Notificación de prueba enviada.')}>Probar aviso</button>
             <button className="btn ghost" disabled={busy} onClick={() => void run(disablePush, 'Avisos desactivados en este dispositivo.')}>Desactivar</button>
+            <button className="btn ghost" onClick={() => { if (confirm('¿Crear claves nuevas? Tendrás que actualizar el secreto en GitHub y volver a activar los avisos en cada dispositivo.')) { actions.updateSettings({ vapid_public: null }); } }}>Claves nuevas</button>
           </>
         )}
       </div>

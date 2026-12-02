@@ -3,6 +3,8 @@
 -- para que el servidor pueda preparar el plan del día con todo cerrado.
 alter table public.settings add column if not exists timezone text not null default 'Europe/Madrid';
 alter table public.settings add column if not exists calendar_cache jsonb;
+-- Clave PÚBLICA de avisos (la privada solo está en GitHub Secrets → VAPID_PRIVATE_KEY).
+alter table public.settings add column if not exists vapid_public text;
 -- Para enviar cada aviso una sola vez.
 alter table public.tasks add column if not exists notified boolean not null default false;
 create index if not exists tasks_notify_idx on public.tasks(notified, status) where notified = false;

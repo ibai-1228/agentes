@@ -4,7 +4,6 @@ import { useEffect, useState } from 'react';
 import { getSupabase } from '../data/supabase';
 import { hash } from '../data/results';
 import { isIOS, isStandalone } from '../platform';
-import { VAPID_PUBLIC_KEY } from './push-config';
 
 export type PushStatus = 'unsupported' | 'needs-install' | 'denied' | 'off' | 'on' | 'loading';
 
@@ -34,7 +33,7 @@ export async function pushStatus(): Promise<PushStatus> {
 }
 
 /** Pide permiso y registra este dispositivo. Llamar desde un toque del usuario. */
-export async function enablePush(userId: string): Promise<void> {
+export async function enablePush(userId: string, vapidPublic: string): Promise<void> {
   if (isIOS && !isStandalone()) throw new Error('En iPhone, primero instala la app: Safari → Compartir → «Añadir a pantalla de inicio», y ábrela desde su icono.');
   if (!supported()) throw new Error('Este navegador no admite notificaciones push.');
   const perm = await Notification.requestPermission();
@@ -42,7 +41,13 @@ export async function enablePush(userId: string): Promise<void> {
   const reg = await registration();
   if (!reg) throw new Error('La app aún se está preparando. Recarga la página e inténtalo otra vez.');
   let sub = await reg.pushManager.getSubscription();
-  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(VAPID_PUBLIC_KEY) });
+  // Si la suscripción se hizo con otra clave (claves regeneradas), rehacerla.
+  if (sub && sub.options.applicationServerKey) {
+    const cur = new Uint8Array(sub.options.applicationServerKey);
+    const want = keyBytes(vapidPublic);
+    if (cur.length !== want.length || cur.some((v, i) => v !== want[i])) { await sub.unsubscribe(); sub = null; }
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(vapidPublic) });
   const sb = await getSupabase();
   const { error } = await sb.from('push_subscriptions').upsert({
     id: `sub-${hash(sub.endpoint).toString(36)}-${hash(sub.endpoint + '·').toString(36)}`,
