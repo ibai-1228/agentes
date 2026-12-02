@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Markdown, plainText, section } from './Markdown';
 import { actions } from '../data/store';
 import { timeAgo, useTasks, useWorkers } from '../data/selectors';
 import type { ID, Priority, Task, TaskStatus } from '../data/types';
@@ -55,7 +56,8 @@ export function TaskItem({ task }: { task: Task }) {
   const workers = useWorkers();
   const now = useNow(task.status === 'running', 250);
   const w = workers.find((x) => x.id === task.worker_id);
-  const p = task.status === 'running' && task.started_at ? Math.min(1, (now - Date.parse(task.started_at)) / task.duration_ms) : task.status === 'done' ? 1 : 0;
+  const p = task.status === 'running' && task.started_at ? Math.min(0.95, (now - Date.parse(task.started_at)) / task.duration_ms) : task.status === 'done' ? 1 : 0;
+  const ai = task.payload?.mode === 'ai';
   return (
     <li className={`task-item ${task.status} prio-${task.priority}`}>
       <button className="task-main" onClick={() => ui.openSheet({ kind: 'task', id: task.id })}>
@@ -66,10 +68,12 @@ export function TaskItem({ task }: { task: Task }) {
             <span className={`pill ${task.status}`}>{STATUS_TEXT[task.status]}</span>
             {task.priority === 'high' && <span className="pill high">Alta</span>}
             {task.automation_id && <span className="pill auto"><Icon name="bolt" size={10} /> Auto</span>}
+            {ai && <span className="pill ai">IA</span>}
             <span>{w?.name ?? 'Sin asignar'} · {timeAgo(task.completed_at ?? task.created_at, now)}</span>
           </small>
           {task.status === 'running' && <span className="bar" role="progressbar" aria-valuenow={Math.round(p * 100)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${p * 100}%` }} /></span>}
-          {task.result && task.status !== 'running' && <span className="result">{task.result}</span>}
+          {task.status === 'running' && ai && <span className="result muted">Trabajando con IA… puede tardar un par de minutos.</span>}
+          {task.result && task.status !== 'running' && <span className="result clamp">{plainText(task.result).slice(0, 220)}</span>}
         </span>
       </button>
     </li>
@@ -101,7 +105,7 @@ export function TaskDetail({ id }: { id: ID }) {
         <dt>Creada</dt><dd>{new Date(task.created_at).toLocaleString('es')}</dd>
         {task.completed_at && <><dt>Terminada</dt><dd>{new Date(task.completed_at).toLocaleString('es')}</dd></>}
       </dl>
-      {task.result && <div className="result-box"><h3>Resultado</h3><p>{task.result}</p></div>}
+      {task.result && <ResultBox task={task} />}
       <div className="row wrap">
         {task.status === 'failed' && <button className="btn primary" onClick={() => actions.retryTask(task.id)}><Icon name="retry" /> Reintentar</button>}
         {task.status !== 'running' && (
@@ -141,6 +145,55 @@ export function HistoryPanel() {
         {tasks.some((t) => t.status === 'done') && <button className="btn" onClick={() => { actions.clearDone(); ui.toast('Historial limpiado'); }}>Limpiar completadas</button>}
       </div>
       <TaskList filter={isFinished} empty="El historial está vacío." />
+    </div>
+  );
+}
+
+function ResultBox({ task }: { task: Task }) {
+  const [speaking, setSpeaking] = useState(false);
+  const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window;
+  const narration = section(task.result ?? '', 'Narraci[oó]n');
+  useEffect(() => () => { if (canSpeak) speechSynthesis.cancel(); }, [canSpeak]);
+
+  const speak = () => {
+    if (speaking) { speechSynthesis.cancel(); setSpeaking(false); return; }
+    const u = new SpeechSynthesisUtterance(plainText(narration || task.result || ''));
+    u.lang = 'es-ES';
+    const voice = speechSynthesis.getVoices().find((v) => v.lang.startsWith('es'));
+    if (voice) u.voice = voice;
+    u.rate = 1.02;
+    u.onend = u.onerror = () => setSpeaking(false);
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+    setSpeaking(true);
+  };
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(task.result ?? ''); ui.toast('Copiado'); } catch { ui.toast('No se pudo copiar'); }
+  };
+  const download = () => {
+    const blob = new Blob([`# ${task.title}\n\n${task.result ?? ''}`], { type: 'text/markdown' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${task.title.replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 60)}.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  return (
+    <div className={`result-box ${task.status}`}>
+      <div className="row wrap between">
+        <h3>{task.status === 'failed' ? 'Motivo' : 'Resultado'}</h3>
+        {task.status === 'done' && (
+          <div className="row wrap">
+            {canSpeak && (narration || task.payload?.kind === 'video_creator') && (
+              <button className="btn small" onClick={speak}><Icon name={speaking ? 'close' : 'activity'} size={14} /> {speaking ? 'Parar' : 'Escuchar narración'}</button>
+            )}
+            <button className="btn small" onClick={copy}>Copiar</button>
+            <button className="btn small" onClick={download}><Icon name="download" size={14} /> Descargar</button>
+          </div>
+        )}
+      </div>
+      <Markdown text={task.result ?? ''} />
     </div>
   );
 }

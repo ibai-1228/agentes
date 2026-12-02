@@ -76,6 +76,30 @@ La app se publica automáticamente en GitHub Pages en cada cambio:
 Ábrela en el ordenador o en el móvil, pulsa «Probar sin cuenta» y, si quieres, instálala desde el navegador (Chrome/Edge: icono «Instalar»; iPhone: Compartir → «Añadir a pantalla de inicio»).
 En modo local, los datos se guardan solo en cada dispositivo; nadie más los ve.
 
+## Agentes de IA (automatizaciones reales)
+
+Los trabajadores hacen el trabajo de verdad con **Claude** (Anthropic), directamente desde tu dispositivo:
+
+| Agente | Qué hace | Horario por defecto | Búsqueda web |
+|---|---|---|---|
+| Asistente personal diario | Plan del día: agenda, prioridades, próximos eventos y el tiempo | Cada día 08:00 | Sí (tiempo) |
+| Creador de contenido | Publicaciones listas para copiar: gancho, texto, idea visual, hashtags y calendario | Lunes 09:00 | Sí (tendencias) |
+| Buscador de clientes potenciales | Empresas reales del sector y zona, con señales de que necesitan automatización y un primer mensaje | Lunes 10:00 | Sí (hasta 10) |
+| Generador de vídeos | Títulos, gancho, guion por escenas, narración (se puede escuchar), material y publicación | Miércoles 09:00 | Sí |
+| Organizador de entrenamientos | Plan semanal por días con ejercicios, series, descansos y progresión | Domingo 19:00 | No |
+
+Las tareas que crees a mano también las resuelve la IA. Cada agente recuerda sus últimos resultados para no repetirse.
+
+**Activar:** Perfil → Inteligencia artificial → pega tu clave de API de [console.anthropic.com](https://console.anthropic.com/settings/keys) (hace falta añadir saldo; desde 5 $).
+- La clave se guarda **solo en ese dispositivo** (nunca en la base de datos ni en GitHub) y solo se envía a `api.anthropic.com`.
+- Modelo por defecto: Claude Opus 5.5 (se puede cambiar a Sonnet 5.5 o Haiku 5.5). Cada resultado muestra su coste aproximado. Con los horarios por defecto, el uso típico es de unos pocos dólares al mes.
+- Sin clave, los agentes no inventan nada: la tarea se marca como fallida con el aviso de activar la IA.
+
+**Limitaciones actuales:**
+- Las automatizaciones se ejecutan mientras la app esté abierta en algún dispositivo (o en segundo plano). Si estaba cerrada a su hora, se ejecutan una vez al abrirla.
+- Los agentes no acceden a tu correo, calendario ni redes sociales: trabajan con lo que les cuentas en el formulario y con búsquedas web.
+- El generador de vídeos prepara todo para grabar y lee la narración con la voz del sistema, pero no monta el vídeo final.
+
 ## Puesta en marcha (desarrollo)
 
 ```bash

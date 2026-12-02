@@ -4,6 +4,8 @@ import type { Quality } from '../data/types';
 import { isIOS, isNative, isStandalone, platformName } from '../platform';
 import { ui } from '../ui';
 import { SyncBadge } from './common';
+import { MODELS, aiPrefs, useAiPrefs, type ModelId } from '../ai/settings';
+import { testConnection } from '../ai/claude';
 import { Icon } from './Icon';
 
 type BIPEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
@@ -65,6 +67,8 @@ export function SettingsPanel() {
         <p className="muted">{kind === 'cloud' ? `Sesión: ${email}` : 'Modo local: los datos solo se guardan en este dispositivo.'}</p>
       </section>
 
+      <AiCard />
+
       <section className="card">
         <h3>Sincronización</h3>
         <div className="row wrap between">
@@ -99,5 +103,68 @@ export function SettingsPanel() {
         <button className="btn danger" onClick={() => void signOut()}>{kind === 'cloud' ? 'Cerrar sesión' : 'Salir del modo local'}</button>
       </section>
     </div>
+  );
+}
+
+function AiCard() {
+  const prefs = useAiPrefs();
+  const [key, setKey] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [perm, setPerm] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'denied');
+  const has = prefs.apiKey.trim().length > 20;
+
+  const test = async () => {
+    setTesting(true); setMsg(null);
+    try { await testConnection(); setMsg({ ok: true, text: '¡Conexión correcta! Tus trabajadores ya usan IA real.' }); }
+    catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
+    finally { setTesting(false); }
+  };
+
+  return (
+    <section className="card" id="ai">
+      <h3><Icon name="bolt" /> Inteligencia artificial</h3>
+      {has ? (
+        <p className="note ok">IA activada en este dispositivo · clave …{prefs.apiKey.slice(-4)}</p>
+      ) : (
+        <ol className="steps">
+          <li>Entra en <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer">console.anthropic.com</a> y crea una cuenta.</li>
+          <li>En <b>Billing</b>, añade saldo (desde 5 $; un uso normal cuesta unos pocos dólares al mes).</li>
+          <li>En <b>API Keys</b>, pulsa «Create Key», cópiala y pégala aquí.</li>
+        </ol>
+      )}
+      <form className="row wrap" onSubmit={(e) => { e.preventDefault(); aiPrefs.setKey(key); setKey(''); setMsg(null); if (key.trim()) void test(); }}>
+        <label className="grow">{has ? 'Cambiar clave de API' : 'Clave de API de Anthropic'}
+          <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" autoComplete="off" spellCheck={false} />
+        </label>
+        <button className="btn primary" type="submit" disabled={!key.trim()}>Guardar</button>
+      </form>
+      <p className="muted">La clave se guarda solo en este dispositivo y únicamente se envía a Anthropic. Configúrala en cada dispositivo donde quieras que trabajen.</p>
+      {has && (
+        <>
+          <div className="setting">
+            <span><b>Modelo</b><small>{MODELS.find((m) => m.id === prefs.model)?.hint}</small></span>
+            <select value={prefs.model} onChange={(e) => aiPrefs.setModel(e.target.value as ModelId)} aria-label="Modelo de IA">
+              {MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+          </div>
+          <div className="setting">
+            <span><b>Gasto este mes (este dispositivo)</b><small>Estimación. El gasto real lo ves en console.anthropic.com.</small></span>
+            <b>{prefs.spentUsd.toLocaleString('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })}</b>
+          </div>
+          <div className="row wrap">
+            <button className="btn" onClick={() => void test()} disabled={testing}>{testing ? 'Probando…' : 'Probar conexión'}</button>
+            <button className="btn ghost" onClick={() => { aiPrefs.setKey(''); setMsg(null); }}>Quitar clave</button>
+          </div>
+        </>
+      )}
+      {msg && <p className={msg.ok ? 'note ok' : 'note err'} role="alert">{msg.text}</p>}
+      <div className="setting">
+        <span><b>Avisos</b><small>Notificación cuando un agente termine (con la app abierta o en segundo plano).</small></span>
+        {perm === 'granted' ? <span className="pill done">Activados</span>
+          : perm === 'denied' ? <small className="muted">Bloqueados en el navegador</small>
+          : <button className="btn" onClick={async () => setPerm(await Notification.requestPermission())}>Activar avisos</button>}
+      </div>
+    </section>
   );
 }

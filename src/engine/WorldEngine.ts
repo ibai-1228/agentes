@@ -616,7 +616,7 @@ export class WorldEngine {
       const headY = a.seated && a.slot ? o.y + a.slot.y - 13 : y;
       const task = running.get(a.id);
       if (task?.started_at) {
-        const p = clamp((now - Date.parse(task.started_at)) / task.duration_ms, 0, 1);
+        const p = clamp((now - Date.parse(task.started_at)) / task.duration_ms, 0, 0.95);
         g.fillStyle = P.ink; g.fillRect(x - 2, headY - 6, 16, 4);
         g.fillStyle = P.night; g.fillRect(x - 1, headY - 5, 14, 2);
         g.fillStyle = P.lime; g.fillRect(x - 1, headY - 5, Math.round(14 * p), 2);

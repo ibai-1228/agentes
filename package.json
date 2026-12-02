@@ -19,6 +19,7 @@
     "desktop:build": "tauri build"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@capacitor/core": "^6.1.2",
     "@fontsource/pixelify-sans": "^5.1.0",
     "@fontsource/press-start-2p": "^5.1.0",

@@ -32,6 +32,22 @@ export interface Worker extends Row {
 export type TaskStatus = 'pending' | 'running' | 'done' | 'failed';
 export type Priority = 'low' | 'normal' | 'high';
 
+/** Tipos de agente de IA (plantillas de automatización). 'general' = tarea libre. */
+export type AgentKind = 'daily_assistant' | 'content_creator' | 'lead_finder' | 'video_creator' | 'training_planner' | 'general';
+
+export interface TaskPayload {
+  kind: AgentKind;
+  config: Record<string, string>;
+  /** Fijado al empezar: 'ai' = Claude real, 'sim' = resultado de ejemplo (sin clave de API). */
+  mode?: 'ai' | 'sim';
+}
+
+export type Schedule =
+  | { type: 'daily'; time: string }                  // "08:00"
+  | { type: 'weekly'; time: string; weekday: number } // 0 = domingo
+  | { type: 'interval'; minutes: number }
+  | { type: 'manual' };
+
 export interface Task extends Row {
   title: string;
   description: string;
@@ -41,6 +57,7 @@ export interface Task extends Row {
   duration_ms: number;
   result: string | null;
   automation_id: ID | null;
+  payload: TaskPayload | null;
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
@@ -48,6 +65,10 @@ export interface Task extends Row {
 
 export interface Automation extends Row {
   name: string;
+  /** Plantilla de agente; 'simple' = automatización antigua sin IA. */
+  kind: AgentKind | 'simple';
+  config: Record<string, string>;
+  schedule: Schedule | null;
   task_title: string;
   worker_id: ID | null;
   interval_minutes: number;
