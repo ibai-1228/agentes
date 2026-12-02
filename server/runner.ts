@@ -17,10 +17,11 @@ import { formatResult } from '../src/ai/format';
 import { hash } from '../src/data/results';
 import type { Activity, Automation, AgentKind, Settings, Task, Worker } from '../src/data/types';
 import { calendarForPrompt } from '../src/integrations/calendar-text';
+import { PUBLIC_SUPABASE_URL } from '../src/config';
 import { createECDH } from 'node:crypto';
 
 const env = (k: string) => (process.env[k] ?? '').trim();
-const SUPABASE_URL = env('SUPABASE_URL');
+const SUPABASE_URL = env('SUPABASE_URL') || PUBLIC_SUPABASE_URL;
 const SERVICE_KEY = env('SUPABASE_SERVICE_KEY');
 const GEMINI_KEY = env('GEMINI_API_KEY');
 const ANTHROPIC_KEY = env('ANTHROPIC_API_KEY');
