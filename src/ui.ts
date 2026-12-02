@@ -24,7 +24,7 @@ export const useUI = create<UI>(() => ({
   tab: params.get('tab') === 'activity' ? 'activity' : 'home',
   roomId: null,
   selectedWorkerId: null,
-  sheet: params.get('action') === 'new-task' ? { kind: 'new-task' } : null,
+  sheet: params.get('task') ? { kind: 'task', id: params.get('task')! } : params.get('action') === 'new-task' ? { kind: 'new-task' } : null,
   fullscreen: false,
   toast: null,
   pendingLocate: null,

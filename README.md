@@ -105,6 +105,19 @@ Las tareas que crees a mano también las resuelve la IA. Cada agente recuerda su
 - Los agentes no acceden a tu correo, calendario ni redes sociales: trabajan con lo que les cuentas en el formulario y con búsquedas web.
 - El generador de vídeos prepara todo para grabar y lee la narración con la voz del sistema, pero no monta el vídeo final.
 
+## Servidor 24/7 y avisos en el móvil
+
+Con todo cerrado, un pequeño servidor gratuito ejecuta las automatizaciones a su hora y envía una **notificación push** al móvil (iPhone con la app instalada en la pantalla de inicio, iOS 16.4+; Android; ordenador).
+
+- **Supabase** (gratis): base de datos con tus automatizaciones, resultados y dispositivos para avisos. Instalación: pega `supabase/setup.sql` en *SQL Editor → Run*.
+- **GitHub Actions** (`.github/workflows/automations.yml`, gratis en repos públicos): cada ~15 min ejecuta `server/runner.ts`, que lanza las automatizaciones vencidas (a la hora del usuario), las hace con IA y envía los avisos (Web Push con VAPID). Usa las mismas transiciones atómicas que la app: nunca duplica tareas.
+- Configuración en GitHub → *Settings → Secrets and variables → Actions*:
+  - Variables: `SUPABASE_URL`, `SUPABASE_ANON_KEY` (públicas; la app se compila con ellas).
+  - Secrets: `SUPABASE_SERVICE_KEY`, `GEMINI_API_KEY` (o `ANTHROPIC_API_KEY` + variable `AI_PROVIDER=anthropic`), `VAPID_PRIVATE_KEY`.
+- La clave pública VAPID está en `src/integrations/push-config.ts`.
+- GitHub puede retrasar unos minutos las ejecuciones programadas y las desactiva si el repositorio pasa 60 días sin cambios (se reactivan en la pestaña *Actions*).
+- El plan del día hecho por el servidor se añade a Google Calendar la próxima vez que abras la app (Google no permite escribir en tu calendario sin ti).
+
 ## Puesta en marcha (desarrollo)
 
 ```bash

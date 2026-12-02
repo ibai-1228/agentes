@@ -19,8 +19,8 @@ export function App() {
   const backendKind = useStore((s) => s.backendKind);
   const { layout } = useDevice();
 
-  const startLocal = () => {
-    lsSet(MODE_KEY, 'local');
+  const startLocal = (chosen = false) => {
+    if (chosen) lsSet(MODE_KEY, 'local-chosen');
     void startSession(new LocalBackend(), null);
     setPhase('app');
   };
@@ -29,7 +29,7 @@ export function App() {
     let unsub: (() => void) | undefined;
     (async () => {
       // Sin nube configurada (uso personal): directamente a la app, datos en este dispositivo.
-      if (lsGet(MODE_KEY) === 'local' || !cloudConfigured) return startLocal();
+      if (!cloudConfigured || lsGet(MODE_KEY) === 'local-chosen') return startLocal();
       const sb = await getSupabase();
       const startCloud = async (userId: string, email: string | null) => {
         const b = new CloudBackend(sb, userId);
@@ -60,7 +60,7 @@ export function App() {
   useEffect(() => { if (phase === 'app') gcal.preload(); }, [phase]);
 
   if (phase === 'boot') return <div className="boot" aria-busy="true"><span className="logo big" /></div>;
-  if (phase === 'auth') return <><AuthScreen onLocal={startLocal} /><Toast /></>;
+  if (phase === 'auth') return <><AuthScreen onLocal={() => startLocal(true)} /><Toast /></>;
   return (
     <>
       {layout === 'desktop' ? <DesktopLayout /> : <MobileLayout />}

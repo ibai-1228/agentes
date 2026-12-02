@@ -59,6 +59,8 @@ export default defineConfig(({ mode }) => {
           // Nunca cachear la API: los datos llegan por Supabase + caché propia en IndexedDB.
           navigateFallbackDenylist: [/^\/auth/, /^\/rest/],
           runtimeCaching: [],
+          // Recibir notificaciones push aunque la app esté cerrada.
+          importScripts: ['push-sw.js'],
         },
       }),
     ],

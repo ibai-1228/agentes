@@ -4,6 +4,7 @@ import type { Backend, SyncState } from './backends/backend';
 import { AGENTS, agentByKind, generalPrompt, nextRun, systemPrompt, type AgentContext } from '../ai/agents';
 import { AiError } from '../ai/claude';
 import { runAgent } from '../ai/run';
+import { formatResult } from '../ai/format';
 import { aiPrefs } from '../ai/settings';
 import { plainText, section } from '../components/Markdown';
 import { eventsToText, gcal } from '../integrations/gcal';
@@ -45,6 +46,7 @@ let backend: Backend | null = null;
 let unsub: (() => void) | null = null;
 let runnerTimer: ReturnType<typeof setInterval> | null = null;
 let cacheTimer: ReturnType<typeof setTimeout> | null = null;
+let calUnsub: (() => void) | null = null;
 
 const now = () => new Date().toISOString();
 export const uid = () => crypto.randomUUID();
@@ -122,6 +124,15 @@ export async function startSession(b: Backend, email: string | null) {
   set({ ready: true });
 
   runnerTimer = setInterval(runnerTick, 1000);
+
+  // El servidor necesita tu zona horaria (para ejecutar a TU hora) y tus últimos eventos del calendario.
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (tz && getSettings().timezone !== tz) actions.updateSettings({ timezone: tz });
+  if (b.kind === 'cloud') {
+    calUnsub = gcal.onEvents((cache) => actions.updateSettings({ calendar_cache: cache }));
+    const c = gcal.get().cache;
+    if (c && (getSettings().calendar_cache?.fetchedAt ?? 0) < c.fetchedAt) actions.updateSettings({ calendar_cache: c });
+  }
 }
 
 export async function refresh() {
@@ -140,6 +151,7 @@ export async function refresh() {
 
 export function stopSession() {
   unsub?.(); unsub = null;
+  calUnsub?.(); calUnsub = null;
   if (runnerTimer) clearInterval(runnerTimer);
   runnerTimer = null;
   backend = null;
@@ -150,6 +162,46 @@ export async function signOut() {
   stopSession();
   await b?.signOut();
   set({ ...initial });
+}
+
+/** ¿Hay datos de antes (modo local) en este dispositivo que se puedan subir a la cuenta? */
+export async function localDataSummary(): Promise<{ automations: number; tasks: number } | null> {
+  const snap = await idbGet<Snapshot>('local-db');
+  if (!snap) return null;
+  const automations = snap.automations.filter((a) => a.kind && a.kind !== 'simple').length;
+  const tasks = snap.tasks.filter((t) => t.status === 'done').length;
+  return automations || tasks ? { automations, tasks } : null;
+}
+
+/** Sube a la cuenta los datos que había en este dispositivo antes de iniciar sesión. */
+export async function importLocalData(): Promise<number> {
+  const userId = get().userId;
+  const snap = await idbGet<Snapshot>('local-db');
+  if (!snap || !userId || backend?.kind !== 'cloud') return 0;
+  const map = <T extends string | null>(id: T): T => (id === null ? id : id === 'local' ? userId : id.replace(/^local:/, `${userId}:`)) as T;
+  const t = now();
+  const out: Partial<Snapshot> = {
+    rooms: snap.rooms.map((r) => ({ ...r, id: map(r.id), user_id: userId, updated_at: t })),
+    workers: snap.workers.map((w) => ({ ...w, id: map(w.id), room_id: map(w.room_id), user_id: userId, updated_at: t })),
+    automations: snap.automations.filter((a) => a.kind && a.kind !== 'simple')
+      .map((a) => ({ ...a, id: map(a.id), worker_id: map(a.worker_id), user_id: userId, updated_at: t })),
+    tasks: snap.tasks.filter((x) => !(x.automation_id && !snap.automations.some((a) => a.id === x.automation_id && a.kind && a.kind !== 'simple')))
+      .map((x) => ({
+        ...x, id: map(x.id), worker_id: map(x.worker_id), automation_id: map(x.automation_id), user_id: userId, updated_at: t,
+        notified: true, payload: x.payload ?? null,
+        ...(x.status === 'running' ? { status: 'pending' as const, started_at: null } : {}),
+      })),
+  };
+  let n = 0;
+  for (const table of ['rooms', 'workers', 'automations', 'tasks'] as const) {
+    const rows = (out[table] ?? []) as AnyRow[];
+    if (!rows.length) continue;
+    applyChanges(rows.map((row) => ({ table, type: 'upsert', row })));
+    await backend.upsert(table, rows);
+    n += rows.length;
+  }
+  try { localStorage.setItem('pw-imported', userId); } catch { /* */ }
+  return n;
 }
 
 async function seed() {
@@ -283,7 +335,8 @@ export function getSettings(): Settings {
   const s = get();
   return s.settings[s.userId ?? ''] ?? {
     id: s.userId ?? 'local', user_id: s.userId ?? 'local', display_name: s.email?.split('@')[0] ?? 'Jefe/a',
-    quality: 'auto', show_fps: false, reduce_motion: false, show_names: true, updated_at: new Date(0).toISOString(),
+    quality: 'auto', show_fps: false, reduce_motion: false, show_names: true, timezone: 'Europe/Madrid', calendar_cache: null,
+    updated_at: new Date(0).toISOString(),
   };
 }
 export const useSettings = () => useStore((s) => s.settings[s.userId ?? '']) ?? getSettings();
@@ -296,6 +349,8 @@ const inflight = new Set<ID>();
 /** Reintentos locales: no volver a tomar la tarea antes de esta hora. */
 const retryAfter = new Map<ID, number>();
 const MAX_PARALLEL_AI = 3;
+/** Planes del día ya enviados a Google Calendar en esta sesión (la escritura es idempotente). */
+const calendarTried = new Set<ID>();
 const STALE_MS = 15 * 60_000;
 const prioRank: Record<Priority, number> = { high: 0, normal: 1, low: 2 };
 
@@ -331,7 +386,7 @@ async function runnerTick() {
   //    Si la app estuvo cerrada, se ejecuta UNA vez al abrir y se reprograma.
   for (const a of Object.values(s.automations)) {
     if (!a.enabled || Date.parse(a.next_run_at) > t) continue;
-    const slot = a.next_run_at;
+    const slot = new Date(a.next_run_at).toISOString(); // misma forma que el servidor → mismo id de tarea
     queueAutomationTask(a, `${a.id}@${slot}`, slot);
     const row = { ...a, last_run_at: slot, next_run_at: nextRun(a.schedule ?? null, new Date(Math.max(t, Date.parse(slot))), a.interval_minutes), updated_at: slot } as Automation;
     applyChanges([{ table: 'automations', type: 'upsert', row }]);
@@ -365,10 +420,22 @@ async function runnerTick() {
       .finally(() => claiming.delete(task.id));
   }
 
+  // 2c) Planes del día que hizo el servidor (o otro dispositivo): ponerlos en tu Google Calendar.
+  if (gcal.get().connected) {
+    const today = new Date().toDateString();
+    for (const task of tasks) {
+      if (calendarTried.has(task.id) || task.status !== 'done' || task.payload?.kind !== 'daily_assistant') continue;
+      if (task.payload.config?.calendarWrite === 'No' || !task.completed_at || new Date(task.completed_at).toDateString() !== today) continue;
+      calendarTried.add(task.id);
+      void writePlanToCalendar(task);
+    }
+  }
+
   // 3) Asignar tareas pendientes a trabajadores libres.
   const workers = Object.values(get().workers);
   const pending = tasks
-    .filter((x) => x.status === 'pending' && !claiming.has(x.id) && (retryAfter.get(x.id) ?? 0) <= t)
+    .filter((x) => x.status === 'pending' && !claiming.has(x.id) && (retryAfter.get(x.id) ?? 0) <= t
+      && (!x.payload?.config?.__retryAt || Date.parse(x.payload.config.__retryAt) <= t))
     .sort((a, b) => prioRank[a.priority] - prioRank[b.priority] || a.created_at.localeCompare(b.created_at));
   for (const task of pending) {
     let wid = task.worker_id;
@@ -378,6 +445,8 @@ async function runnerTick() {
     // Las tareas de automatizaciones antiguas (sin plantilla) nunca gastan IA.
     const useAi = aiPrefs.hasKey() && !(task.automation_id && !task.payload);
     const needsAi = !!task.payload && task.payload.kind !== 'general';
+    // En la nube, si este dispositivo no tiene clave, las tareas las hace el servidor 24/7.
+    if (!useAi && backend.kind === 'cloud' && !(task.automation_id && !task.payload)) continue;
     if (useAi && inflight.size + claiming.size >= MAX_PARALLEL_AI) break;
     if (useAi && !navigator.onLine) break;
     busy.add(wid);
@@ -411,7 +480,7 @@ function finishBookkeeping(task: Task, ok: boolean, extra = '') {
     put('workers', { ...w, tasks_done, level: 1 + Math.floor(tasks_done / 5) });
   }
   log(ok ? 'task_done' : 'task_failed', `${w?.name ?? 'Alguien'} ${ok ? 'completó' : 'no pudo completar'} «${task.title}»${extra}`, task.worker_id, task.id, `${task.id}:end:${task.started_at}`);
-  if (task.automation_id) notify(ok ? `✅ ${task.title}` : `⚠️ ${task.title}`, ok ? `${w?.name ?? 'Tu trabajador'} ha terminado. Ábrelo en PIXEL WORKERS.` : 'No se pudo completar. Ábrelo para ver el motivo.');
+  if (task.automation_id && backend?.kind === 'local') notify(ok ? `✅ ${task.title}` : `⚠️ ${task.title}`, ok ? `${w?.name ?? 'Tu trabajador'} ha terminado. Ábrelo en PIXEL WORKERS.` : 'No se pudo completar. Ábrelo para ver el motivo.');
 }
 
 function agentContext(task: Task): AgentContext {
@@ -452,17 +521,11 @@ async function executeAi(task: Task) {
       webSearches: agent ? agent.webSearches(config) : 3,
       effort: agent?.effort ?? 'medium',
     });
-    const sources = res.sources.length
-      ? `\n\n---\n**Fuentes**\n${res.sources.slice(0, 12).map((x) => `- [${x.title.replace(/[[\]]/g, '')}](${x.url})`).join('\n')}`
-      : '';
-    const footer = res.model.startsWith('gemini')
-      ? `\n\n_Hecho con ${res.model} (gratis)_`
-      : `\n\n_Coste aproximado: ${res.costUsd.toLocaleString('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 3 })}_`;
     const done = now();
-    const row = await transition(task.id, 'running', { status: 'done', completed_at: done, updated_at: done, result: res.text + sources + footer });
+    const row = await transition(task.id, 'running', { status: 'done', completed_at: done, updated_at: done, result: formatResult(res), notified: false });
     if (row) {
       finishBookkeeping(task, true);
-      if (isDaily && config.calendarWrite !== 'No') void writePlanToCalendar(row);
+      if (isDaily && config.calendarWrite !== 'No') { calendarTried.add(row.id); void writePlanToCalendar(row); }
     }
   } catch (e) {
     const err = e instanceof AiError ? e : new AiError((e as Error).message, true);
@@ -471,12 +534,12 @@ async function executeAi(task: Task) {
       retryAfter.set(task.id, Date.now() + attempts * 2 * 60_000);
       await transition(task.id, 'running', {
         status: 'pending', started_at: null, updated_at: now(),
-        payload: { kind: task.payload?.kind ?? 'general', config: { ...(task.payload?.config ?? {}), __attempts: String(attempts) } },
+        payload: { kind: task.payload?.kind ?? 'general', config: { ...(task.payload?.config ?? {}), __attempts: String(attempts), __retryAt: new Date(Date.now() + attempts * 2 * 60_000).toISOString() } },
       });
       log('system', `«${task.title}»: ${err.message}`, task.worker_id, task.id);
     } else {
       const t = now();
-      const row = await transition(task.id, 'running', { status: 'failed', completed_at: t, updated_at: t, result: err.message });
+      const row = await transition(task.id, 'running', { status: 'failed', completed_at: t, updated_at: t, result: err.message, notified: false });
       if (row) finishBookkeeping(task, false, `: ${err.message}`);
     }
   } finally {

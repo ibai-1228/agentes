@@ -1,0 +1,37 @@
+# PIXEL WORKERS · servidor gratuito 24/7.
+# Cada ~15 min: lanza las automatizaciones que tocan, las ejecuta con IA y
+# envía las notificaciones push al móvil. Gratis en repositorios públicos.
+# (GitHub puede retrasar unos minutos las ejecuciones programadas.)
+name: Automatizaciones (servidor)
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch: # botón «Run workflow» para probar a mano
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automations
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsx server/runner.ts
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          AI_PROVIDER: ${{ vars.AI_PROVIDER }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}

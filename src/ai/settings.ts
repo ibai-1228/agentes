@@ -11,8 +11,8 @@ export const MODELS: { id: ModelId; label: string; hint: string; inPerM: number;
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5', hint: 'El más rápido y barato.', inPerM: 0.1, outPerM: 0.5 },
 ];
 
-/** Modelo Gemini por defecto (el de los ejemplos del SDK oficial); se sustituye por el mejor «flash» disponible en tu clave. */
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export { DEFAULT_GEMINI_MODEL } from './core';
+import { DEFAULT_GEMINI_MODEL } from './core';
 
 interface AiPrefs {
   provider: Provider;

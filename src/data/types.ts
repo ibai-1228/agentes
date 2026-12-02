@@ -58,6 +58,8 @@ export interface Task extends Row {
   result: string | null;
   automation_id: ID | null;
   payload: TaskPayload | null;
+  /** El servidor ya envió la notificación push de esta tarea. */
+  notified?: boolean;
   created_at: string;
   started_at: string | null;
   completed_at: string | null;
@@ -98,6 +100,10 @@ export interface Settings extends Row {
   show_fps: boolean;
   reduce_motion: boolean;
   show_names: boolean;
+  /** Zona horaria IANA del usuario (para que el servidor ejecute a SU hora). */
+  timezone?: string;
+  /** Últimos eventos de Google Calendar, para que el servidor prepare el plan con todo cerrado. */
+  calendar_cache?: { fetchedAt: number; events: { summary: string; start: string; end: string; allDay: boolean; location?: string }[] } | null;
 }
 
 export interface RowByTable {

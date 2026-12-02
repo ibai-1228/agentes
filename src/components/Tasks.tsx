@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Markdown, plainText, section } from './Markdown';
-import { actions } from '../data/store';
+import { actions, useStore } from '../data/store';
+import { useAiPrefs } from '../ai/settings';
 import { timeAgo, useTasks, useWorkers } from '../data/selectors';
 import type { ID, Priority, Task, TaskStatus } from '../data/types';
 import { useNow } from '../hooks/useNow';
@@ -58,6 +59,9 @@ export function TaskItem({ task }: { task: Task }) {
   const w = workers.find((x) => x.id === task.worker_id);
   const p = task.status === 'running' && task.started_at ? Math.min(0.95, (now - Date.parse(task.started_at)) / task.duration_ms) : task.status === 'done' ? 1 : 0;
   const ai = task.payload?.mode === 'ai';
+  const cloud = useStore((st) => st.backendKind === 'cloud');
+  const prefs = useAiPrefs();
+  const aiOn = (prefs.provider === 'gemini' ? prefs.geminiKey : prefs.apiKey).trim().length > 20;
   return (
     <li className={`task-item ${task.status} prio-${task.priority}`}>
       <button className="task-main" onClick={() => ui.openSheet({ kind: 'task', id: task.id })}>
@@ -73,6 +77,7 @@ export function TaskItem({ task }: { task: Task }) {
           </small>
           {task.status === 'running' && <span className="bar" role="progressbar" aria-valuenow={Math.round(p * 100)} aria-valuemin={0} aria-valuemax={100}><i style={{ width: `${p * 100}%` }} /></span>}
           {task.status === 'running' && ai && <span className="result muted">Trabajando con IA… puede tardar un par de minutos.</span>}
+          {task.status === 'pending' && cloud && !aiOn && <span className="result muted">En cola: la hará el servidor en los próximos minutos.</span>}
           {task.result && task.status !== 'running' && <span className="result clamp">{plainText(task.result).slice(0, 220)}</span>}
         </span>
       </button>

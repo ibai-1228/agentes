@@ -13,7 +13,9 @@ const API = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
 const KEY = 'pw-gcal';
 const BUILT_IN_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? '';
 
-export interface CalEvent { summary: string; start: string; end: string; allDay: boolean; location?: string }
+import type { CalEvent } from './calendar-text';
+export type { CalEvent };
+export { eventsToText } from './calendar-text';
 interface PlanWrite { id: string; summary: string; description: string; start: string; end: string }
 interface State {
   clientId: string;
@@ -46,6 +48,7 @@ function load(): State {
 }
 
 let st = load();
+const eventListeners = new Set<(c: { fetchedAt: number; events: CalEvent[] }) => void>();
 const subs = new Set<() => void>();
 function set(p: Partial<State>) {
   st = { ...st, ...p };
@@ -116,7 +119,9 @@ async function fetchEvents(): Promise<CalEvent[]> {
       summary: e.summary || '(sin título)', location: e.location,
       start: e.start?.dateTime ?? e.start?.date ?? '', end: e.end?.dateTime ?? e.end?.date ?? '', allDay: !e.start?.dateTime,
     }));
-  set({ cache: { fetchedAt: Date.now(), events } });
+  const cache = { fetchedAt: Date.now(), events };
+  set({ cache });
+  eventListeners.forEach((f) => f(cache));
   return events;
 }
 
@@ -188,23 +193,14 @@ export const gcal = {
     try { await flushPending(); return 'written' as const; } catch (e) { set({ error: (e as Error).message }); return 'queued' as const; }
   },
 
+  /** Avisar cuando se leen eventos nuevos (para compartirlos con el servidor). */
+  onEvents(f: (c: { fetchedAt: number; events: CalEvent[] }) => void) { eventListeners.add(f); return () => eventListeners.delete(f); },
+
   disconnect() {
     try { if (st.token) window.google?.accounts.oauth2.revoke(st.token); } catch { /* */ }
     set({ connected: false, token: '', expiresAt: 0, cache: null, pending: [], error: '' });
   },
 };
-
-/** Texto de eventos para el prompt del asistente. */
-export function eventsToText(events: CalEvent[]) {
-  if (!events.length) return '(ningún evento en los próximos 7 días)';
-  const fmtDay = (d: Date) => d.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'short' });
-  const fmtH = (d: Date) => d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
-  return events.map((e) => {
-    const s = new Date(e.allDay ? `${e.start}T00:00:00` : e.start);
-    const t = e.allDay ? 'todo el día' : `${fmtH(s)}–${fmtH(new Date(e.end))}`;
-    return `- ${fmtDay(s)}, ${t}: ${e.summary}${e.location ? ` (${e.location})` : ''}`;
-  }).join('\n');
-}
 
 export function useGcal() {
   return useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => st);

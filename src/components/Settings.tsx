@@ -7,6 +7,9 @@ import { SyncBadge } from './common';
 import { MODELS, aiPrefs, useAiPrefs, type ModelId, type Provider } from '../ai/settings';
 import { testProvider } from '../ai/run';
 import { CalendarCard } from './Calendar';
+import { importLocalData, localDataSummary } from '../data/store';
+import { cloudConfigured } from '../data/supabase';
+import { disablePush, enablePush, testLocalNotification, usePushStatus } from '../integrations/push';
 import { Icon } from './Icon';
 
 type BIPEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
@@ -68,6 +71,9 @@ export function SettingsPanel() {
         <p className="muted">{kind === 'cloud' ? `Sesión: ${email}` : 'Modo local: los datos solo se guardan en este dispositivo.'}</p>
       </section>
 
+      {kind === 'cloud' && <PushCard />}
+      {kind === 'cloud' && <ImportCard />}
+
       <AiCard />
 
       <CalendarCard />
@@ -104,6 +110,12 @@ export function SettingsPanel() {
         <h3>Cuenta</h3>
         <p className="muted">Plataforma: {platformName}</p>
         {kind === 'cloud' && <button className="btn danger" onClick={() => void signOut()}>Cerrar sesión</button>}
+        {kind === 'local' && cloudConfigured && (
+          <>
+            <p className="muted">Inicia sesión para que tus automatizaciones funcionen 24/7 en el servidor, te lleguen avisos al móvil y se sincronicen tus dispositivos. Tus datos actuales se pueden importar después.</p>
+            <button className="btn primary" onClick={() => void signOut()}>Iniciar sesión / crear cuenta</button>
+          </>
+        )}
       </section>
     </div>
   );
@@ -200,11 +212,80 @@ function AiCard() {
         </>
       )}
       {msg && <p className={msg.ok ? 'note ok' : 'note err'} role="alert">{msg.text}</p>}
-      <div className="setting">
+      {useStore.getState().backendKind !== 'cloud' && <div className="setting">
         <span><b>Avisos</b><small>Notificación cuando un agente termine (con la app abierta o en segundo plano).</small></span>
         {perm === 'granted' ? <span className="pill done">Activados</span>
           : perm === 'denied' ? <small className="muted">Bloqueados en el navegador</small>
           : <button className="btn" onClick={async () => setPerm(await Notification.requestPermission())}>Activar avisos</button>}
+      </div>}
+    </section>
+  );
+}
+
+function PushCard() {
+  const userId = useStore((st) => st.userId);
+  const [status, refresh] = usePushStatus();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const run = async (f: () => Promise<void>, ok: string) => {
+    setBusy(true); setMsg(null);
+    try { await f(); setMsg({ ok: true, text: ok }); } catch (e) { setMsg({ ok: false, text: (e as Error).message }); }
+    finally { setBusy(false); refresh(); }
+  };
+  return (
+    <section className="card" id="push">
+      <h3><Icon name="activity" /> Avisos en el móvil</h3>
+      <p className="muted">Cuando termine una automatización te llega una notificación de PIXEL WORKERS, aunque tengas la app cerrada. Actívalo en cada dispositivo donde quieras recibirlas.</p>
+      {status === 'needs-install' && (
+        <div className="note">
+          <b>En iPhone, primero instala la app:</b>
+          <ol className="steps">
+            <li>Abre esta web en <b>Safari</b>.</li>
+            <li>Pulsa <b>Compartir</b> (cuadrado con flecha) → <b>«Añadir a pantalla de inicio»</b>.</li>
+            <li>Abre PIXEL WORKERS <b>desde el icono</b> e inicia sesión.</li>
+            <li>Vuelve aquí (Perfil) y pulsa «Activar avisos».</li>
+          </ol>
+          <small>Necesitas iOS 16.4 o posterior.</small>
+        </div>
+      )}
+      {status === 'unsupported' && <p className="note">Este navegador no admite notificaciones push. En iPhone usa Safari con la app instalada; en Android, Chrome.</p>}
+      {status === 'denied' && <p className="note err">Las notificaciones están bloqueadas. Actívalas en Ajustes del móvil → Notificaciones → PIXEL WORKERS.</p>}
+      {status === 'on' && <p className="note ok">Avisos activados en este dispositivo.</p>}
+      <div className="row wrap">
+        {(status === 'off' || status === 'denied') && (
+          <button className="btn primary big" disabled={busy || !userId} onClick={() => void run(() => enablePush(userId!), '¡Listo! Te avisaremos aquí cuando terminen tus automatizaciones.')}>
+            {busy ? 'Activando…' : 'Activar avisos en este dispositivo'}
+          </button>
+        )}
+        {status === 'on' && (
+          <>
+            <button className="btn" disabled={busy} onClick={() => void run(testLocalNotification, 'Notificación de prueba enviada.')}>Probar aviso</button>
+            <button className="btn ghost" disabled={busy} onClick={() => void run(disablePush, 'Avisos desactivados en este dispositivo.')}>Desactivar</button>
+          </>
+        )}
+      </div>
+      {msg && <p className={msg.ok ? 'note ok' : 'note err'} role="alert">{msg.text}</p>}
+    </section>
+  );
+}
+
+function ImportCard() {
+  const userId = useStore((st) => st.userId);
+  const [summary, setSummary] = useState<{ automations: number; tasks: number } | null>(null);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    let imported = '';
+    try { imported = localStorage.getItem('pw-imported') ?? ''; } catch { /* */ }
+    if (imported !== userId) void localDataSummary().then(setSummary);
+  }, [userId]);
+  if (!summary || done) return null;
+  return (
+    <section className="card warn">
+      <h3>Tienes datos de antes en este dispositivo</h3>
+      <p>{summary.automations} automatizaciones y {summary.tasks} resultados creados sin cuenta. ¿Los subimos a tu cuenta para que el servidor los ejecute?</p>
+      <div className="row wrap">
+        <button className="btn primary" onClick={async () => { const n = await importLocalData(); setDone(true); ui.toast(`${n} elementos importados`); }}>Importar a mi cuenta</button>
+        <button className="btn ghost" onClick={() => { try { localStorage.setItem('pw-imported', userId ?? ''); } catch { /* */ } setDone(true); }}>No, gracias</button>
       </div>
     </section>
   );
