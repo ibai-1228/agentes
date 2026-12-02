@@ -428,3 +428,4 @@ details.setup { border-top: 1px solid var(--line); padding-top: 10px; display: f
 details.setup summary { cursor: pointer; font-weight: 600; color: var(--yellow); min-height: 32px; display: flex; align-items: center; }
 details.setup[open] summary { margin-bottom: 8px; }
 details.setup code { overflow-wrap: anywhere; }
+.err-detail { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; color: #ffb3c0; background: var(--ink); padding: 10px; border-radius: var(--radius); max-height: 200px; overflow: auto; margin: 0; }
