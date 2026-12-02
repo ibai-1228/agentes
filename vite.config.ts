@@ -7,7 +7,8 @@ import { VitePWA } from 'vite-plugin-pwa';
 export default defineConfig(({ mode }) => {
   const nativeShell = mode === 'app';
   return {
-    base: nativeShell ? './' : '/',
+    // BASE_PATH permite publicar en una subcarpeta (p. ej. GitHub Pages: /agentes/)
+    base: nativeShell ? './' : process.env.BASE_PATH ?? '/',
     define: { __NATIVE_SHELL__: JSON.stringify(nativeShell) },
     server: { port: 5173, strictPort: true, host: true },
     build: {
@@ -29,13 +30,13 @@ export default defineConfig(({ mode }) => {
         injectRegister: null, // lo registramos nosotros solo en navegador
         includeAssets: ['icons/*.png', 'favicon.svg'],
         manifest: {
-          id: '/',
+          id: './',
           name: 'PIXEL WORKERS',
           short_name: 'Pixel Workers',
           description: 'Tu oficina pixel art de trabajadores y automatizaciones, sincronizada en todos tus dispositivos.',
           lang: 'es',
-          start_url: '/',
-          scope: '/',
+          start_url: './',
+          scope: './',
           display: 'standalone',
           display_override: ['window-controls-overlay', 'standalone'],
           orientation: 'any',
@@ -48,13 +49,13 @@ export default defineConfig(({ mode }) => {
             { src: 'icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
           ],
           shortcuts: [
-            { name: 'Nueva tarea', url: '/?action=new-task', icons: [{ src: 'icons/icon-192.png', sizes: '192x192' }] },
-            { name: 'Actividad', url: '/?tab=activity', icons: [{ src: 'icons/icon-192.png', sizes: '192x192' }] },
+            { name: 'Nueva tarea', url: './?action=new-task', icons: [{ src: 'icons/icon-192.png', sizes: '192x192' }] },
+            { name: 'Actividad', url: './?tab=activity', icons: [{ src: 'icons/icon-192.png', sizes: '192x192' }] },
           ],
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,woff2,png,svg}'],
-          navigateFallback: '/index.html',
+          navigateFallback: 'index.html',
           // Nunca cachear la API: los datos llegan por Supabase + caché propia en IndexedDB.
           navigateFallbackDenylist: [/^\/auth/, /^\/rest/],
           runtimeCaching: [],

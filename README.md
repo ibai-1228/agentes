@@ -68,7 +68,15 @@ Todas las entidades (trabajadores, habitaciones, tareas pendientes, resultados, 
 - Los cambios de datos se envían al motor sin volver a renderizar React. El texto se dibuja aparte, en coordenadas de pantalla, para que sea legible a cualquier zoom.
 - Carga: JS inicial ≈ 75 KB gzip. `supabase-js` solo se descarga si hay nube configurada. Fuentes autoalojadas con subconjunto latino y precacheadas por el service worker.
 
-## Puesta en marcha
+## La forma más simple: abrir el enlace
+
+La app se publica automáticamente en GitHub Pages en cada cambio:
+**https://ibai-1228.github.io/agentes/**
+
+Ábrela en el ordenador o en el móvil, pulsa «Probar sin cuenta» y, si quieres, instálala desde el navegador (Chrome/Edge: icono «Instalar»; iPhone: Compartir → «Añadir a pantalla de inicio»).
+En modo local, los datos se guardan solo en cada dispositivo; nadie más los ve.
+
+## Puesta en marcha (desarrollo)
 
 ```bash
 npm install
