@@ -103,7 +103,7 @@ export function SettingsPanel() {
       <section className="card">
         <h3>Cuenta</h3>
         <p className="muted">Plataforma: {platformName}</p>
-        <button className="btn danger" onClick={() => void signOut()}>{kind === 'cloud' ? 'Cerrar sesión' : 'Salir del modo local'}</button>
+        {kind === 'cloud' && <button className="btn danger" onClick={() => void signOut()}>Cerrar sesión</button>}
       </section>
     </div>
   );

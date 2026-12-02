@@ -28,10 +28,8 @@ export function App() {
   useEffect(() => {
     let unsub: (() => void) | undefined;
     (async () => {
-      if (lsGet(MODE_KEY) === 'local' || !cloudConfigured) {
-        if (lsGet(MODE_KEY) === 'local') return startLocal();
-        return setPhase('auth');
-      }
+      // Sin nube configurada (uso personal): directamente a la app, datos en este dispositivo.
+      if (lsGet(MODE_KEY) === 'local' || !cloudConfigured) return startLocal();
       const sb = await getSupabase();
       const startCloud = async (userId: string, email: string | null) => {
         const b = new CloudBackend(sb, userId);
@@ -53,7 +51,10 @@ export function App() {
 
   // Cerrar sesión / salir del modo local
   useEffect(() => {
-    if (phase === 'app' && backendKind === null) { lsSet(MODE_KEY, null); setPhase('auth'); }
+    if (phase === 'app' && backendKind === null) {
+      lsSet(MODE_KEY, null);
+      if (cloudConfigured) setPhase('auth'); else startLocal();
+    }
   }, [phase, backendKind]);
 
   useEffect(() => { if (phase === 'app') gcal.preload(); }, [phase]);
