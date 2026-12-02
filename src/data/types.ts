@@ -1,0 +1,103 @@
+export type ID = string;
+
+export type TableName = 'rooms' | 'workers' | 'tasks' | 'automations' | 'activity' | 'settings';
+
+interface Row {
+  id: ID;
+  user_id: string;
+  /** ISO. Se usa para resolver conflictos entre dispositivos (last-write-wins). */
+  updated_at: string;
+}
+
+export type RoomKind = 'office' | 'lab' | 'server' | 'library' | 'lounge';
+
+export interface Room extends Row {
+  name: string;
+  kind: RoomKind;
+  position: number;
+}
+
+export type WorkerStatus = 'idle' | 'working' | 'resting';
+
+export interface Worker extends Row {
+  name: string;
+  role: string;
+  room_id: ID;
+  /** Índices de paleta para la apariencia pixel art. */
+  look: { hair: number; skin: number; shirt: number; pants: number };
+  level: number;
+  tasks_done: number;
+}
+
+export type TaskStatus = 'pending' | 'running' | 'done' | 'failed';
+export type Priority = 'low' | 'normal' | 'high';
+
+export interface Task extends Row {
+  title: string;
+  description: string;
+  worker_id: ID | null;
+  status: TaskStatus;
+  priority: Priority;
+  duration_ms: number;
+  result: string | null;
+  automation_id: ID | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface Automation extends Row {
+  name: string;
+  task_title: string;
+  worker_id: ID | null;
+  interval_minutes: number;
+  enabled: boolean;
+  last_run_at: string | null;
+  next_run_at: string;
+}
+
+export type ActivityKind =
+  | 'task_created' | 'task_started' | 'task_done' | 'task_failed'
+  | 'worker_hired' | 'worker_moved' | 'automation_created' | 'automation_run'
+  | 'automation_toggled' | 'system';
+
+export interface Activity extends Row {
+  kind: ActivityKind;
+  message: string;
+  worker_id: ID | null;
+  task_id: ID | null;
+  created_at: string;
+}
+
+export type Quality = 'auto' | 'high' | 'low';
+
+export interface Settings extends Row {
+  display_name: string;
+  quality: Quality;
+  show_fps: boolean;
+  reduce_motion: boolean;
+  show_names: boolean;
+}
+
+export interface RowByTable {
+  rooms: Room;
+  workers: Worker;
+  tasks: Task;
+  automations: Automation;
+  activity: Activity;
+  settings: Settings;
+}
+
+export type AnyRow = RowByTable[TableName];
+
+export type Snapshot = { [T in TableName]: RowByTable[T][] };
+
+export type Change =
+  | { table: TableName; type: 'upsert'; row: AnyRow }
+  | { table: TableName; type: 'delete'; id: ID };
+
+export const TABLES: TableName[] = ['rooms', 'workers', 'tasks', 'automations', 'activity', 'settings'];
+
+export const emptySnapshot = (): Snapshot => ({
+  rooms: [], workers: [], tasks: [], automations: [], activity: [], settings: [],
+});

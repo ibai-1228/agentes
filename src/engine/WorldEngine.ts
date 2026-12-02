@@ -1,0 +1,689 @@
+import type { ID, Quality, Room, Task, Worker } from '../data/types';
+import { P } from './palette';
+import {
+  CH, CW, FRAME, LANES, PASSAGE_X, ROOM_H, ROOM_W, characterAtlas, deskSlots, roomCanvas, serverLeds, silhouetteAtlas,
+  type DeskSlot, type Dir,
+} from './sprites';
+
+export type ViewMode = 'world' | 'room';
+
+export interface EngineCallbacks {
+  onSelectWorker?: (id: ID | null) => void;
+  onSelectRoom?: (id: ID) => void;
+  /** Solo en modo habitación: la habitación centrada ha cambiado (deslizar). */
+  onRoomChange?: (id: ID) => void;
+}
+
+export interface EngineData {
+  rooms: Room[];
+  workers: Worker[];
+  tasks: Task[];
+  quality: Quality;
+  showNames: boolean;
+  showFps: boolean;
+  reduceMotion: boolean;
+  selectedWorkerId: ID | null;
+}
+
+interface Actor {
+  id: ID;
+  roomId: ID;
+  x: number; y: number; // pies, coordenadas locales de la habitación
+  path: [number, number][];
+  dir: Dir;
+  animT: number;
+  wait: number;
+  seated: boolean;
+  working: boolean;
+  slot: DeskSlot | null;
+  bubbleT: number;
+  bubbleOk: boolean;
+}
+
+const GAP = 20; // separación entre habitaciones (px del mundo)
+const SPEED = 26; // px/s
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+/** Evita ligaduras fi/fl de la fuente pixel (el canvas no permite desactivarlas). */
+const noLig = (s: string) => s.replace(/f(?=[ilt])/g, 'f\u200C');
+
+/**
+ * Motor del mundo pixel art sobre Canvas 2D.
+ * Optimizaciones:
+ *  - Habitaciones pre-renderizadas a 1× (una imagen por sala); por fotograma
+ *    solo se dibujan personajes y efectos.
+ *  - Recorte (culling) de habitaciones/personajes fuera de cámara.
+ *  - Resolución interna adaptativa (DPR limitado a 2, baja si caen los FPS).
+ *  - Bucle detenido cuando el lienzo no es visible o la pestaña está oculta.
+ *  - Escala entera al reposar la cámara → píxeles nítidos sin parpadeo.
+ */
+export class WorldEngine {
+  private ctx: CanvasRenderingContext2D;
+  private data: EngineData = {
+    rooms: [], workers: [], tasks: [], quality: 'auto', showNames: true, showFps: false, reduceMotion: false, selectedWorkerId: null,
+  };
+  private actors = new Map<ID, Actor>();
+  private origins = new Map<ID, { x: number; y: number }>();
+  private worldW = ROOM_W;
+  private worldH = ROOM_H;
+  private mode: ViewMode = 'world';
+  private focusId: ID | null = null;
+
+  // cámara (centro en coordenadas del mundo + zoom = px CSS por px del mundo)
+  private cam = { x: 0, y: 0, z: 2 };
+  private target = { x: 0, y: 0, z: 2 };
+  private camAnimating = false;
+  private settleTimer = 0;
+
+  private vw = 1; private vh = 1; // tamaño CSS
+  private rs = 1; // resolución interna (px de dispositivo por px CSS)
+  private maxRs = 2;
+
+  private raf = 0;
+  private last = 0;
+  private time = 0;
+  private visible = true;
+  private frameSkip = false;
+  private fpsAcc = 0; private fpsN = 0; private fps = 60; private slowStreak = 0;
+
+  private pointers = new Map<number, { x: number; y: number; sx: number; sy: number; t: number }>();
+  private dragging = false;
+  private pinch: { d: number; mx: number; my: number } | null = null;
+  private lastTap = 0;
+  private velX = 0;
+
+  private ro: ResizeObserver;
+  private io: IntersectionObserver;
+  private disposers: (() => void)[] = [];
+
+  constructor(private canvas: HTMLCanvasElement, private cb: EngineCallbacks = {}) {
+    this.ctx = canvas.getContext('2d', { alpha: false })!;
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(canvas);
+    this.io = new IntersectionObserver(([e]) => { this.visible = e.isIntersecting; this.kick(); });
+    this.io.observe(canvas);
+    this.bindInput();
+    const onVis = () => this.kick();
+    document.addEventListener('visibilitychange', onVis);
+    this.disposers.push(() => document.removeEventListener('visibilitychange', onVis));
+    this.resize();
+    this.kick();
+  }
+
+  /* ------------------------------------------------------------ API pública */
+
+  setData(d: Partial<EngineData>) {
+    const prevRooms = this.data.rooms;
+    this.data = { ...this.data, ...d };
+    if (d.quality) this.applyQuality();
+    if (d.rooms && (d.rooms.length !== prevRooms.length || d.rooms.some((r, i) => r.id !== prevRooms[i]?.id))) {
+      this.layout();
+      this.fit(false);
+    }
+    if (d.workers || d.tasks) this.syncActors();
+  }
+
+  setMode(mode: ViewMode, focusId: ID | null = null) {
+    const changed = mode !== this.mode;
+    this.mode = mode;
+    this.focusId = focusId ?? this.focusId ?? this.data.rooms[0]?.id ?? null;
+    if (changed) { this.layout(); this.fit(false); }
+  }
+
+  focusRoom(id: ID, animate = true) {
+    this.focusId = id;
+    const o = this.origins.get(id);
+    if (!o) return;
+    const z = this.fitZoomFor(ROOM_W, ROOM_H, this.mode === 'room' ? 8 : 40);
+    this.goTo(o.x + ROOM_W / 2, o.y + ROOM_H / 2, z, animate);
+  }
+
+  focusWorker(id: ID) {
+    const a = this.actors.get(id);
+    const o = a && this.origins.get(a.roomId);
+    if (!a || !o) return;
+    if (this.mode === 'room') { this.focusRoom(a.roomId); this.cb.onRoomChange?.(a.roomId); return; }
+    this.goTo(o.x + a.x, o.y + a.y - 10, Math.max(this.cam.z, this.fitZoomFor(ROOM_W, ROOM_H, 40)), true);
+  }
+
+  fit(animate = true) {
+    if (this.mode === 'room' && this.focusId) return this.focusRoom(this.focusId, animate);
+    const z = this.fitZoomFor(this.worldW, this.worldH, 24);
+    this.goTo(this.worldW / 2, this.worldH / 2, z, animate);
+  }
+
+  zoomBy(f: number, sx = this.vw / 2, sy = this.vh / 2) {
+    this.zoomAt(this.target.z * f, sx, sy);
+    this.scheduleSettle();
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect(); this.io.disconnect();
+    this.disposers.forEach((d) => d());
+  }
+
+  /* ---------------------------------------------------------------- layout */
+
+  private layout() {
+    const rooms = this.data.rooms;
+    this.origins.clear();
+    if (!rooms.length) return;
+    let cols: number;
+    if (this.mode === 'room') cols = rooms.length; // tira horizontal → carrusel
+    else {
+      // columnas que maximizan el tamaño de las salas en el viewport actual
+      let best = 1, bestZ = 0;
+      for (let c = 1; c <= rooms.length; c++) {
+        const rws = Math.ceil(rooms.length / c);
+        const z = Math.min(this.vw / (c * (ROOM_W + GAP) + GAP), this.vh / (rws * (ROOM_H + GAP) + GAP));
+        if (z > bestZ + 1e-6) { bestZ = z; best = c; }
+      }
+      cols = best;
+    }
+    rooms.forEach((r, i) => {
+      this.origins.set(r.id, { x: GAP + (i % cols) * (ROOM_W + GAP), y: GAP + Math.floor(i / cols) * (ROOM_H + GAP) });
+    });
+    this.worldW = GAP + cols * (ROOM_W + GAP);
+    this.worldH = GAP + Math.ceil(rooms.length / cols) * (ROOM_H + GAP);
+  }
+
+  private fitZoomFor(w: number, h: number, margin: number) {
+    return Math.max(0.25, Math.min((this.vw - margin * 2) / w, (this.vh - margin * 2) / h));
+  }
+
+  private resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const wasW = this.vw;
+    this.vw = rect.width; this.vh = rect.height;
+    this.applyQuality();
+    if (this.mode === 'world' && Math.abs(wasW - this.vw) > 1) this.layout();
+    this.fit(false);
+    this.kick();
+  }
+
+  private applyQuality() {
+    const dpr = window.devicePixelRatio || 1;
+    const q = this.data.quality;
+    const cap = q === 'low' ? 1 : q === 'high' ? 3 : this.maxRs;
+    this.rs = Math.min(dpr, cap);
+    this.frameSkip = q === 'low';
+    const w = Math.round(this.vw * this.rs), h = Math.round(this.vh * this.rs);
+    if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+  }
+
+  /* --------------------------------------------------------------- cámara */
+
+  private goTo(x: number, y: number, z: number, animate: boolean) {
+    this.target = { x, y, z: this.snapZoom(z) };
+    if (!animate || this.data.reduceMotion) this.cam = { ...this.target };
+    this.camAnimating = true;
+    this.kick();
+  }
+
+  /** Escala efectiva entera (≥1) → píxeles nítidos y uniformes. */
+  private snapZoom(z: number) {
+    const eff = z * this.rs;
+    // ≥3×: enteros (nítido); 2–3×: medios; <2× (pantallas DPR 1): cuartos para no desperdiciar espacio
+    const step = eff >= 3 ? 1 : eff >= 2 ? 0.5 : 0.25;
+    const snapped = Math.max(0.25, Math.floor(eff / step + 0.02) * step);
+    return snapped / this.rs;
+  }
+
+  private zoomLimits() {
+    const min = Math.min(this.fitZoomFor(this.worldW, this.worldH, 24), this.fitZoomFor(ROOM_W, ROOM_H, 8)) * 0.8;
+    return [min, 12] as const;
+  }
+
+  private zoomAt(z: number, sx: number, sy: number) {
+    const [mn, mx] = this.zoomLimits();
+    z = clamp(z, mn, mx);
+    const wx = this.cam.x + (sx - this.vw / 2) / this.cam.z;
+    const wy = this.cam.y + (sy - this.vh / 2) / this.cam.z;
+    this.cam.z = z;
+    this.cam.x = wx - (sx - this.vw / 2) / z;
+    this.cam.y = wy - (sy - this.vh / 2) / z;
+    this.target = { ...this.cam };
+    this.clampCam();
+    this.kick();
+  }
+
+  private clampCam() {
+    const hw = this.vw / 2 / this.cam.z, hh = this.vh / 2 / this.cam.z;
+    const fx = (min: number, max: number, v: number, h: number) => (max - min < h * 2 ? (min + max) / 2 : clamp(v, min + h - 40, max - h + 40));
+    this.cam.x = fx(0, this.worldW, this.cam.x, hw);
+    this.cam.y = fx(0, this.worldH, this.cam.y, hh);
+    this.target.x = this.cam.x; this.target.y = this.cam.y;
+  }
+
+  private scheduleSettle() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => {
+      this.target.z = this.snapZoom(this.cam.z);
+      this.camAnimating = true;
+      this.kick();
+    }, 180);
+  }
+
+  private atRoomFitZoom() {
+    return this.mode === 'room' && this.cam.z <= this.fitZoomFor(ROOM_W, ROOM_H, 8) * 1.08;
+  }
+
+  private snapToNearestRoom() {
+    // carrusel: elegir sala según posición y velocidad del dedo
+    const rooms = this.data.rooms;
+    const cur = Math.max(0, rooms.findIndex((r) => r.id === this.focusId));
+    const o = this.origins.get(rooms[cur]?.id);
+    if (!o) return;
+    const moved = this.cam.x - (o.x + ROOM_W / 2); // px del mundo arrastrados
+    const flick = Math.abs(this.velX) > 120;
+    let dir = 0;
+    if (moved > ROOM_W * 0.2 || (flick && this.velX < 0)) dir = 1;
+    else if (moved < -ROOM_W * 0.2 || (flick && this.velX > 0)) dir = -1;
+    const best = rooms[clamp(cur + dir, 0, rooms.length - 1)];
+    if (!best) return;
+    if (best.id !== this.focusId) this.cb.onRoomChange?.(best.id);
+    this.focusRoom(best.id);
+  }
+
+  /* ---------------------------------------------------------------- input */
+
+  private toLocal(e: { clientX: number; clientY: number }) {
+    const r = this.canvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  private screenToWorld(sx: number, sy: number) {
+    return { x: this.cam.x + (sx - this.vw / 2) / this.cam.z, y: this.cam.y + (sy - this.vh / 2) / this.cam.z };
+  }
+
+  private bindInput() {
+    const c = this.canvas;
+    const on = <K extends keyof HTMLElementEventMap>(t: K, f: (e: HTMLElementEventMap[K]) => void, o?: AddEventListenerOptions) => {
+      c.addEventListener(t, f as EventListener, o);
+      this.disposers.push(() => c.removeEventListener(t, f as EventListener));
+    };
+
+    on('pointerdown', (e) => {
+      c.setPointerCapture(e.pointerId);
+      const p = this.toLocal(e);
+      this.pointers.set(e.pointerId, { ...p, sx: p.x, sy: p.y, t: performance.now() });
+      this.camAnimating = false;
+      this.target = { ...this.cam };
+      this.velX = 0;
+      if (this.pointers.size === 2) {
+        const [a, b] = [...this.pointers.values()];
+        this.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+        this.dragging = true;
+      }
+    });
+
+    on('pointermove', (e) => {
+      const ptr = this.pointers.get(e.pointerId);
+      const p = this.toLocal(e);
+      if (!ptr) { this.canvas.style.cursor = this.hitWorker(p.x, p.y) ? 'pointer' : 'grab'; return; }
+      const dx = p.x - ptr.x, dy = p.y - ptr.y;
+      ptr.x = p.x; ptr.y = p.y;
+      if (this.pinch && this.pointers.size >= 2) {
+        const [a, b] = [...this.pointers.values()];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        this.cam.x -= (mx - this.pinch.mx) / this.cam.z;
+        this.cam.y -= (my - this.pinch.my) / this.cam.z;
+        this.zoomAt(this.cam.z * (d / this.pinch.d), mx, my);
+        this.pinch = { d, mx, my };
+        return;
+      }
+      if (!this.dragging && Math.hypot(p.x - ptr.sx, p.y - ptr.sy) > 6) this.dragging = true;
+      if (!this.dragging) return;
+      this.canvas.style.cursor = 'grabbing';
+      const roomSwipe = this.atRoomFitZoom();
+      this.cam.x -= dx / this.cam.z;
+      if (!roomSwipe) this.cam.y -= dy / this.cam.z;
+      this.velX = this.velX * 0.6 + (dx / this.cam.z) * 0.4 * 60;
+      if (!roomSwipe) this.clampCam(); else this.target = { ...this.cam };
+      this.kick();
+    });
+
+    const end = (e: PointerEvent) => {
+      const ptr = this.pointers.get(e.pointerId);
+      this.pointers.delete(e.pointerId);
+      if (this.pointers.size < 2 && this.pinch) { this.pinch = null; this.scheduleSettle(); }
+      if (!ptr) return;
+      if (this.pointers.size === 0) {
+        const wasDrag = this.dragging;
+        this.dragging = false;
+        this.canvas.style.cursor = 'grab';
+        if (this.mode === 'room' && this.atRoomFitZoom() && wasDrag) this.snapToNearestRoom();
+        else if (!wasDrag && e.type === 'pointerup') this.tap(ptr.x, ptr.y);
+      }
+    };
+    on('pointerup', end);
+    on('pointercancel', end);
+
+    on('wheel', (e) => {
+      e.preventDefault();
+      const p = this.toLocal(e);
+      const k = e.ctrlKey ? 0.01 : 0.0015; // pellizco de trackpad llega como ctrl+wheel
+      this.zoomAt(this.cam.z * Math.exp(-e.deltaY * k), p.x, p.y);
+      this.scheduleSettle();
+    }, { passive: false });
+
+    on('keydown', (e) => {
+      const step = 40 / this.cam.z;
+      const k = e.key;
+      if (k === 'ArrowLeft') this.cam.x -= step; else if (k === 'ArrowRight') this.cam.x += step;
+      else if (k === 'ArrowUp') this.cam.y -= step; else if (k === 'ArrowDown') this.cam.y += step;
+      else if (k === '+' || k === '=') return this.zoomBy(1.25);
+      else if (k === '-') return this.zoomBy(0.8);
+      else if (k === '0') return this.fit();
+      else if (k === 'Escape') return this.cb.onSelectWorker?.(null);
+      else return;
+      e.preventDefault();
+      this.clampCam(); this.kick();
+    });
+  }
+
+  private tap(sx: number, sy: number) {
+    const now = performance.now();
+    const dbl = now - this.lastTap < 300;
+    this.lastTap = now;
+    const hit = this.hitWorker(sx, sy);
+    if (hit) { this.cb.onSelectWorker?.(hit); return; }
+    const w = this.screenToWorld(sx, sy);
+    const room = this.data.rooms.find((r) => {
+      const o = this.origins.get(r.id)!;
+      return w.x >= o.x && w.x < o.x + ROOM_W && w.y >= o.y && w.y < o.y + ROOM_H;
+    });
+    if (dbl) {
+      // doble toque: acercar a ese punto / volver a encuadrar
+      if (this.mode === 'room' && !this.atRoomFitZoom()) return this.fit();
+      if (this.mode === 'world' && room && this.cam.z >= this.fitZoomFor(ROOM_W, ROOM_H, 40) * 0.95) return this.fit();
+      if (this.mode === 'world' && room) return this.focusRoom(room.id);
+      this.zoomAt(this.cam.z * 2, sx, sy); this.scheduleSettle();
+      return;
+    }
+    this.cb.onSelectWorker?.(null);
+    if (room) this.cb.onSelectRoom?.(room.id);
+  }
+
+  private hitWorker(sx: number, sy: number): ID | null {
+    const w = this.screenToWorld(sx, sy);
+    const pad = Math.max(0, 10 / this.cam.z - 2); // objetivo táctil mínimo ~40px
+    let best: ID | null = null, by = -Infinity;
+    for (const a of this.actors.values()) {
+      const o = this.origins.get(a.roomId);
+      if (!o) continue;
+      const x = o.x + a.x, y = o.y + a.y;
+      const top = y - CH;
+      if (w.x >= x - CW / 2 - pad && w.x <= x + CW / 2 + pad && w.y >= top - pad && w.y <= y + pad && y > by) { by = y; best = a.id; }
+    }
+    return best;
+  }
+
+  /* --------------------------------------------------------------- actores */
+
+  private syncActors() {
+    const running = new Map<ID, Task>();
+    for (const t of this.data.tasks) if (t.status === 'running' && t.worker_id) running.set(t.worker_id, t);
+    const seen = new Set<ID>();
+    const byRoom = new Map<ID, Worker[]>();
+    for (const w of this.data.workers) {
+      if (!this.origins.has(w.room_id)) continue;
+      (byRoom.get(w.room_id) ?? byRoom.set(w.room_id, []).get(w.room_id)!).push(w);
+    }
+    for (const [roomId, ws] of byRoom) {
+      const room = this.data.rooms.find((r) => r.id === roomId)!;
+      const slots = deskSlots(room.kind);
+      ws.sort((a, b) => a.id.localeCompare(b.id));
+      ws.forEach((w, i) => {
+        seen.add(w.id);
+        let a = this.actors.get(w.id);
+        const working = running.has(w.id);
+        if (!a || a.roomId !== roomId) {
+          // entra por la puerta (o aparece en un sitio aleatorio al iniciar)
+          const fresh = !a;
+          a = {
+            id: w.id, roomId, x: fresh ? 20 + Math.random() * 150 : 96, y: fresh ? LANES[Math.floor(Math.random() * 3)] : 140,
+            path: [], dir: 'down', animT: Math.random() * 10, wait: Math.random() * 2, seated: false, working: false,
+            slot: null, bubbleT: 0, bubbleOk: true,
+          };
+          this.actors.set(w.id, a);
+        }
+        a.slot = slots[i % slots.length] ?? null;
+        if (a.working && !working) {
+          const last = this.data.tasks.find((t) => t.worker_id === w.id && (t.status === 'done' || t.status === 'failed') && t.completed_at && Date.now() - Date.parse(t.completed_at) < 10_000);
+          if (last) { a.bubbleT = 3; a.bubbleOk = last.status === 'done'; }
+        }
+        if (working !== a.working) {
+          a.working = working;
+          a.path = []; a.wait = 0;
+          if (!working && a.seated) { a.seated = false; a.y = LANES[a.slot?.lane ?? 0]; }
+        }
+      });
+    }
+    for (const id of [...this.actors.keys()]) if (!seen.has(id)) this.actors.delete(id);
+    this.kick();
+  }
+
+  /** Ruta por pasillos: carril actual → pasillo central → carril destino. */
+  private route(a: Actor, tx: number, ty: number, tLane: number) {
+    const laneOf = (y: number) => LANES.reduce((bi, l, i) => (Math.abs(l - y) < Math.abs(LANES[bi] - y) ? i : bi), 0);
+    const cl = laneOf(a.y);
+    const path: [number, number][] = [];
+    if (Math.abs(a.y - LANES[cl]) > 0.5) path.push([a.x, LANES[cl]]);
+    if (cl !== tLane) { path.push([PASSAGE_X, LANES[cl]], [PASSAGE_X, LANES[tLane]]); }
+    path.push([tx, LANES[tLane]]);
+    if (Math.abs(ty - LANES[tLane]) > 0.5) path.push([tx, ty]);
+    a.path = path;
+  }
+
+  private updateActors(dt: number) {
+    for (const a of this.actors.values()) {
+      a.animT += dt;
+      if (a.bubbleT > 0) a.bubbleT -= dt;
+      if (a.seated) continue;
+      if (a.path.length) {
+        const [tx, ty] = a.path[0];
+        const dx = tx - a.x, dy = ty - a.y;
+        const d = Math.hypot(dx, dy);
+        const step = SPEED * dt;
+        if (d <= step) { a.x = tx; a.y = ty; a.path.shift(); }
+        else { a.x += (dx / d) * step; a.y += (dy / d) * step; }
+        a.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+        if (!a.path.length && a.working && a.slot && Math.abs(a.x - a.slot.seatX) < 1 && Math.abs(a.y - a.slot.seatY) < 1) a.seated = true;
+        continue;
+      }
+      if (a.working && a.slot) {
+        if (this.data.reduceMotion) { a.x = a.slot.seatX; a.y = a.slot.seatY; a.seated = true; continue; }
+        this.route(a, a.slot.seatX, a.slot.seatY, a.slot.lane);
+        continue;
+      }
+      a.wait -= dt;
+      a.dir = 'down';
+      if (a.wait <= 0 && !this.data.reduceMotion) {
+        const lane = Math.floor(Math.random() * LANES.length);
+        this.route(a, 14 + Math.random() * 164, LANES[lane], lane);
+        a.wait = 2 + Math.random() * 5;
+      }
+    }
+  }
+
+  /* ---------------------------------------------------------------- bucle */
+
+  /** Arranca el bucle si estaba parado. */
+  kick() {
+    if (this.raf || !this.visible || document.hidden) return;
+    this.last = performance.now();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private frame = (t: number) => {
+    this.raf = 0;
+    if (!this.visible || document.hidden) return; // pausa total: 0% CPU
+    const dt = Math.min(0.1, (t - this.last) / 1000);
+    this.last = t;
+    this.time += dt;
+    this.measure(dt);
+
+    // cámara suave
+    if (this.camAnimating && !this.dragging && !this.pinch) {
+      const k = 1 - Math.pow(0.0001, dt);
+      this.cam.x += (this.target.x - this.cam.x) * k;
+      this.cam.y += (this.target.y - this.cam.y) * k;
+      this.cam.z += (this.target.z - this.cam.z) * k;
+      if (Math.abs(this.target.x - this.cam.x) < 0.05 && Math.abs(this.target.y - this.cam.y) < 0.05 && Math.abs(this.target.z - this.cam.z) < 0.001) {
+        this.cam = { ...this.target }; this.camAnimating = false;
+      }
+    }
+    this.updateActors(dt);
+    if (!this.frameSkip || Math.round(this.time * 60) % 2 === 0) this.render();
+    this.raf = requestAnimationFrame(this.frame);
+  };
+
+  /** Calidad automática: si el dispositivo no llega a ~45 fps, bajar resolución. */
+  private measure(dt: number) {
+    this.fpsAcc += dt; this.fpsN++;
+    if (this.fpsAcc < 1) return;
+    this.fps = this.fpsN / this.fpsAcc;
+    this.fpsAcc = 0; this.fpsN = 0;
+    if (this.data.quality !== 'auto') return;
+    if (this.fps < 45 && this.rs > 1) {
+      if (++this.slowStreak >= 2) { this.maxRs = Math.max(1, this.rs - 0.5); this.applyQuality(); this.slowStreak = 0; }
+    } else this.slowStreak = 0;
+  }
+
+  private render() {
+    const g = this.ctx;
+    const { cam, rs } = this;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.fillStyle = P.ink;
+    g.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+    const s = cam.z * rs;
+    const ox = Math.round(this.canvas.width / 2 - cam.x * s);
+    const oy = Math.round(this.canvas.height / 2 - cam.y * s);
+    g.setTransform(s, 0, 0, s, ox, oy);
+    g.imageSmoothingEnabled = false;
+
+    const vx0 = cam.x - this.vw / 2 / cam.z, vx1 = cam.x + this.vw / 2 / cam.z;
+    const vy0 = cam.y - this.vh / 2 / cam.z, vy1 = cam.y + this.vh / 2 / cam.z;
+    const visibleRooms: Room[] = [];
+    const blink = Math.floor(this.time * 4);
+
+    for (const r of this.data.rooms) {
+      const o = this.origins.get(r.id)!;
+      if (o.x > vx1 || o.x + ROOM_W < vx0 || o.y > vy1 || o.y + ROOM_H < vy0) continue; // culling
+      visibleRooms.push(r);
+      g.drawImage(roomCanvas(r), o.x, o.y);
+      serverLeds(r.kind).forEach(([lx, ly], i) => {
+        g.fillStyle = (blink + i * 7) % 5 === 0 ? P.red : (blink + i) % 3 ? P.lime : '#1f5f2f';
+        g.fillRect(o.x + lx, o.y + ly, 2, 1);
+      });
+    }
+
+    const visibleIds = new Set(visibleRooms.map((r) => r.id));
+    const actors = [...this.actors.values()].filter((a) => visibleIds.has(a.roomId)).sort((a, b) => a.y - b.y);
+    const running = new Map<ID, Task>();
+    for (const t of this.data.tasks) if (t.status === 'running' && t.worker_id) running.set(t.worker_id, t);
+    const workersById = new Map(this.data.workers.map((w) => [w.id, w]));
+    const now = Date.now();
+
+    for (const a of actors) {
+      const w = workersById.get(a.id);
+      if (!w) continue;
+      const o = this.origins.get(a.roomId)!;
+      const x = Math.round(o.x + a.x - CW / 2), y = Math.round(o.y + a.y - CH);
+      const atlas = characterAtlas(w);
+      const sel = this.data.selectedWorkerId === a.id;
+      if (a.seated && a.slot) {
+        // pantalla encendida + personaje sentado (medio cuerpo detrás de la mesa)
+        g.fillStyle = Math.floor(this.time * 3) % 2 ? P.cyan : P.sky;
+        g.fillRect(o.x + a.slot.x + 3, o.y + a.slot.y - 7, 9, 6);
+        const f = Math.floor(a.animT * 6) % 2 ? FRAME.typeA : FRAME.typeB;
+        const top = Math.round(o.y + a.slot.y - 13);
+        if (sel) this.outline(g, w, f, x, top, 13);
+        g.drawImage(atlas, f * CW, 0, CW, 13, x, top, CW, 13);
+      } else {
+        g.fillStyle = 'rgba(0,0,0,0.25)';
+        g.fillRect(x + 2, y + CH - 1, CW - 4, 2);
+        const moving = a.path.length > 0;
+        const f = FRAME[a.dir] + (moving ? Math.floor(a.animT * 8) % 4 : 0);
+        const bob = !moving && Math.floor(a.animT * 1.5) % 2 ? 1 : 0;
+        if (sel) this.outline(g, w, f, x, y + bob, CH - bob);
+        g.drawImage(atlas, f * CW, 0, CW, CH - bob, x, y + bob, CW, CH - bob);
+      }
+      const headY = a.seated && a.slot ? o.y + a.slot.y - 13 : y;
+      const task = running.get(a.id);
+      if (task?.started_at) {
+        const p = clamp((now - Date.parse(task.started_at)) / task.duration_ms, 0, 1);
+        g.fillStyle = P.ink; g.fillRect(x - 2, headY - 6, 16, 4);
+        g.fillStyle = P.night; g.fillRect(x - 1, headY - 5, 14, 2);
+        g.fillStyle = P.lime; g.fillRect(x - 1, headY - 5, Math.round(14 * p), 2);
+      }
+      if (a.bubbleT > 0) {
+        const by = headY - 14 - (a.bubbleT > 2.6 ? Math.round((a.bubbleT - 2.6) * 10) : 0);
+        g.fillStyle = P.ink; g.fillRect(x + 1, by, 10, 9); g.fillRect(x + 5, by + 9, 2, 2);
+        g.fillStyle = P.white; g.fillRect(x + 2, by + 1, 8, 7);
+        g.fillStyle = a.bubbleOk ? P.green : P.red;
+        if (a.bubbleOk) { g.fillRect(x + 3, by + 4, 2, 2); g.fillRect(x + 5, by + 5, 1, 2); g.fillRect(x + 6, by + 3, 1, 3); g.fillRect(x + 7, by + 2, 1, 2); }
+        else { g.fillRect(x + 5, by + 2, 2, 3); g.fillRect(x + 5, by + 6, 2, 1); }
+      }
+      if (sel) {
+        const ay = headY - (task ? 14 : 8) - (Math.floor(this.time * 3) % 2);
+        g.fillStyle = P.yellow; g.fillRect(x + 3, ay, 6, 2); g.fillRect(x + 4, ay + 2, 4, 1); g.fillRect(x + 5, ay + 3, 2, 1);
+      }
+    }
+
+    // ---- capa de texto en espacio de pantalla (nítida a cualquier zoom)
+    g.setTransform(rs, 0, 0, rs, 0, 0);
+    g.imageSmoothingEnabled = true;
+    g.textBaseline = 'middle';
+    const toScreen = (wx: number, wy: number) => [(ox / rs) + wx * cam.z, (oy / rs) + wy * cam.z];
+    const labelSize = Math.round(clamp(cam.z * 4.2, 10, 15));
+    g.font = `600 ${labelSize}px "Pixelify Sans", system-ui, sans-serif`;
+    for (const r of this.mode === 'world' ? visibleRooms : []) {
+      const o = this.origins.get(r.id)!;
+      const [sx, sy] = toScreen(o.x + ROOM_W / 2, o.y);
+      const name = noLig(r.name);
+      const tw = g.measureText(name).width;
+      if (tw + 16 > ROOM_W * cam.z) continue; // no cabe: no tapar la sala
+      const h = labelSize + 8;
+      g.fillStyle = 'rgba(26,28,44,0.88)';
+      g.fillRect(Math.round(sx - tw / 2 - 8), Math.round(sy - h / 2), Math.round(tw + 16), h);
+      g.fillStyle = P.yellow;
+      g.textAlign = 'center';
+      g.fillText(name, Math.round(sx), Math.round(sy + 1));
+    }
+    if (this.data.showNames && cam.z >= 1.6) {
+      const ns = Math.round(clamp(cam.z * 3.2, 10, 13));
+      g.font = `500 ${ns}px "Pixelify Sans", system-ui, sans-serif`;
+      g.textAlign = 'center';
+      for (const a of actors) {
+        const w = workersById.get(a.id);
+        const o = this.origins.get(a.roomId)!;
+        if (!w) continue;
+        const feetY = a.seated && a.slot ? o.y + a.slot.y + 14 : o.y + a.y;
+        const [sx, sy] = toScreen(o.x + a.x, feetY);
+        const nm = noLig(w.name);
+        const tw = g.measureText(nm).width;
+        g.fillStyle = 'rgba(26,28,44,0.75)';
+        g.fillRect(Math.round(sx - tw / 2 - 4), Math.round(sy + 2), Math.round(tw + 8), ns + 4);
+        g.fillStyle = this.data.selectedWorkerId === a.id ? P.yellow : P.white;
+        g.fillText(nm, Math.round(sx), Math.round(sy + 4 + ns / 2));
+      }
+    }
+    if (this.data.showFps) {
+      g.font = '12px ui-monospace, monospace';
+      g.textAlign = 'left';
+      g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(6, 6, 150, 20);
+      g.fillStyle = P.lime;
+      g.fillText(`${this.fps.toFixed(0)} fps · ${rs}x · ${actors.length}/${this.actors.size}`, 12, 16);
+    }
+  }
+
+  private outline(g: CanvasRenderingContext2D, w: Worker, f: number, x: number, y: number, h: number) {
+    const sil = silhouetteAtlas(w);
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) g.drawImage(sil, f * CW, 0, CW, h, x + dx, y + dy, CW, h);
+  }
+}
