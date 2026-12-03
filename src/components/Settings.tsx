@@ -11,6 +11,7 @@ import { importLocalData, localDataSummary } from '../data/store';
 import { cloudConfigured } from '../data/supabase';
 import { disablePush, enablePush, testLocalNotification, usePushStatus } from '../integrations/push';
 import { generateVapidKeys } from '../integrations/push-config';
+import { APP_BUILT_AT, APP_VERSION, checkForUpdates, useUpdateStatus } from '../updates';
 import { Icon } from './Icon';
 
 type BIPEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> };
@@ -110,6 +111,7 @@ export function SettingsPanel() {
       <section className="card">
         <h3>Cuenta</h3>
         <p className="muted">Plataforma: {platformName}</p>
+        <UpdateRow />
         {kind === 'cloud' && <button className="btn danger" onClick={() => void signOut()}>Cerrar sesión</button>}
         {kind === 'local' && cloudConfigured && (
           <>
@@ -333,5 +335,18 @@ function ImportCard() {
         <button className="btn ghost" onClick={() => { try { localStorage.setItem('pw-imported', userId ?? ''); } catch { /* */ } setDone(true); }}>No, gracias</button>
       </div>
     </section>
+  );
+}
+
+function UpdateRow() {
+  const st = useUpdateStatus();
+  const built = APP_BUILT_AT ? new Date(APP_BUILT_AT).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  return (
+    <div className="setting">
+      <span><b>Versión {APP_VERSION}</b><small>{built ? `Publicada el ${built}. ` : ''}Se actualiza sola: al abrir la app, al volver a ella y cada 15 minutos.</small></span>
+      <button className="btn" disabled={st === 'checking' || st === 'updating'} onClick={() => void checkForUpdates()}>
+        {st === 'checking' ? 'Buscando…' : st === 'updating' ? 'Actualizando…' : st === 'latest' ? 'Ya tienes la última ✓' : 'Buscar actualizaciones'}
+      </button>
+    </div>
   );
 }

@@ -9,13 +9,12 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { isNative } from './platform';
+import { setupAutoUpdates } from './updates';
 
 if (isNative) document.documentElement.classList.add('native');
 
 // Service worker solo en navegador/PWA (Capacitor y Tauri ya sirven los ficheros localmente).
-if (!isNative && 'serviceWorker' in navigator && import.meta.env.PROD) {
-  void import('virtual:pwa-register').then(({ registerSW }) => registerSW({ immediate: true }));
-}
+if (!isNative && 'serviceWorker' in navigator && import.meta.env.PROD) setupAutoUpdates();
 
 window.addEventListener('error', (e) => {
   const root = document.getElementById('root');
