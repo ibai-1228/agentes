@@ -19,6 +19,11 @@ import type { Activity, Automation, AgentKind, Settings, Task, Worker } from '..
 import { calendarForPrompt } from '../src/integrations/calendar-text';
 import { PUBLIC_SUPABASE_URL } from '../src/config';
 import { createECDH } from 'node:crypto';
+import { mkdtempSync, readFileSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { makeVideo, type VideoSpec } from './video/make';
+import { parseSpec, scriptPrompt } from './video/script';
 
 const env = (k: string) => (process.env[k] ?? '').trim();
 const SUPABASE_URL = env('SUPABASE_URL') || PUBLIC_SUPABASE_URL;
@@ -106,32 +111,55 @@ async function runAi(o: RunOptions): Promise<RunResult> {
   return geminiGenerate({ apiKey: GEMINI_KEY }, o);
 }
 
+/** IA para la cadena de vídeos: Claude si hay clave de Anthropic (más creativo), si no Gemini. */
+async function chainAi(o: RunOptions): Promise<RunResult> {
+  if (ANTHROPIC_KEY) return claudeGenerate({ apiKey: ANTHROPIC_KEY, model: ANTHROPIC_MODEL }, o);
+  return geminiGenerate({ apiKey: GEMINI_KEY }, o);
+}
+
+const RENDER_MODE = process.argv.includes('--render');
+let needsRender = false;
+
+/** Trabajador adecuado para cada paso de la cadena (por su rol), o el primero libre. */
+function pickWorker(workers: Worker[], kind: string, fallback: string | null): string | null {
+  const byRole = (re: RegExp) => workers.find((w) => re.test(w.role.toLowerCase()))?.id ?? null;
+  if (kind === 'tiktok_factory') return byRole(/contenido|creador|redact/) ?? fallback;
+  if (kind === 'chain_script') return byRole(/v[ií]deo|productor|guion/) ?? fallback;
+  return fallback;
+}
+
 async function processTasks() {
-  if (!PROVIDER) { log('Sin GEMINI_API_KEY ni ANTHROPIC_API_KEY: el servidor no ejecuta tareas (solo avisos).'); return; }
+  if (!PROVIDER && !ANTHROPIC_KEY) { log('Sin GEMINI_API_KEY ni ANTHROPIC_API_KEY: el servidor no ejecuta tareas (solo avisos).'); return; }
 
   // Tareas de IA abandonadas (un dispositivo se cerró a mitad) → otra vez a la cola.
   const running = await must<Task[]>(sb.from('tasks').select('*').eq('status', 'running'), 'tareas en curso');
   for (const t of running) {
-    if (t.payload?.mode === 'ai' && t.started_at && Date.now() - Date.parse(t.started_at) > STALE_MS) {
+    const limit = t.payload?.kind === 'chain_render' ? 40 * 60_000 : STALE_MS;
+    if (t.payload?.mode === 'ai' && t.started_at && Date.now() - Date.parse(t.started_at) > limit) {
       await transition(t.id, 'running', { status: 'pending', started_at: null, updated_at: iso() });
     }
   }
 
   const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
-  const pending = (await must<Task[]>(sb.from('tasks').select('*').eq('status', 'pending').gte('created_at', since).order('created_at'), 'pendientes'))
+  const all = (await must<Task[]>(sb.from('tasks').select('*').eq('status', 'pending').gte('created_at', since).order('created_at'), 'pendientes'))
     .filter((t) => !(t.automation_id && !t.payload)) // las simuladas antiguas, para la app
     .filter((t) => !t.payload?.config?.__retryAt || Date.parse(t.payload.config.__retryAt) <= Date.now())
     .sort((a, b) => ({ high: 0, normal: 1, low: 2 }[a.priority] - { high: 0, normal: 1, low: 2 }[b.priority]) || a.created_at.localeCompare(b.created_at));
+  // El montaje de vídeo necesita Chromium y ffmpeg: va en un paso aparte del workflow (--render).
+  needsRender = all.some((t) => t.payload?.kind === 'chain_render');
+  const pending = all.filter((t) => (t.payload?.kind === 'chain_render') === RENDER_MODE);
 
   let done = 0;
   for (const task of pending) {
-    if (done >= MAX_TASKS_PER_RUN || Date.now() > DEADLINE) break;
+    if (done >= (RENDER_MODE ? 2 : MAX_TASKS_PER_RUN) || Date.now() > DEADLINE + (RENDER_MODE ? 10 * 60_000 : 0)) break;
     useTz(task.user_id);
+    const kind = task.payload?.kind ?? 'general';
     const workers = await must<Worker[]>(sb.from('workers').select('*').eq('user_id', task.user_id), 'trabajadores');
     let wid = task.worker_id && workers.some((w) => w.id === task.worker_id) ? task.worker_id : null;
     wid ??= workers[0]?.id ?? null;
+    if (kind === 'tiktok_factory') wid = pickWorker(workers, kind, wid); // las ideas, el de contenido
     const startedAt = iso();
-    const payload = { kind: task.payload?.kind ?? 'general', config: task.payload?.config ?? {}, mode: 'ai' as const };
+    const payload = { kind, config: task.payload?.config ?? {}, mode: 'ai' as const };
     const claimed = await transition(task.id, 'pending', { status: 'running', worker_id: wid, started_at: startedAt, updated_at: startedAt, payload });
     if (!claimed) continue; // otro dispositivo se adelantó
     done++;
@@ -141,7 +169,11 @@ async function processTasks() {
 
     try {
       const ctx = await contextFor(claimed, worker);
-      const agent = agentByKind(payload.kind);
+      if (kind === 'tiktok_factory' || kind === 'chain_script' || kind === 'chain_render') {
+        await runChainStep(claimed, kind, payload.config, ctx, workers, worker);
+        continue;
+      }
+      const agent = agentByKind(kind);
       const res = await runAi({
         system: systemPrompt(ctx),
         prompt: agent ? agent.prompt(payload.config, ctx) : generalPrompt(claimed, ctx),
@@ -169,6 +201,86 @@ async function processTasks() {
       }
     }
   }
+}
+
+/* ------------------------------------------------- cadena de vídeos TikTok */
+
+async function nextStep(prev: Task, kind: 'chain_script' | 'chain_render', title: string, config: Record<string, string>, workerId: string | null) {
+  const t = iso();
+  const task: Task = {
+    id: `${prev.id}>${kind}`, user_id: prev.user_id, title: title.slice(0, 120), description: `Paso de la cadena «${prev.title}»`,
+    worker_id: workerId, status: 'pending', priority: 'normal', duration_ms: kind === 'chain_render' ? 240_000 : 60_000,
+    result: null, automation_id: prev.automation_id, payload: { kind, config }, notified: false,
+    created_at: t, started_at: null, completed_at: null, updated_at: t,
+  };
+  await sb.from('tasks').upsert(task, { ignoreDuplicates: true });
+}
+
+async function runChainStep(task: Task, kind: string, cfg: Record<string, string>, ctx: AgentContext, workers: Worker[], worker: Worker | undefined) {
+  const finishStep = async (result: string, extra: Partial<Task> = {}) => {
+    const t = iso();
+    // Los pasos intermedios no avisan al móvil: solo el vídeo final.
+    const row = await transition(task.id, 'running', { status: 'done', completed_at: t, updated_at: t, result, notified: kind !== 'chain_render', ...extra });
+    if (row) await finish(row, worker, true);
+    return row;
+  };
+
+  if (kind === 'tiktok_factory') {
+    // 1) IDEAS: el trabajador de contenido elige el tema del vídeo.
+    const res = await chainAi({
+      system: systemPrompt(ctx),
+      prompt: `Propón UNA idea para un vídeo de TikTok de ${cfg.duration || '60 segundos'} sobre: ${cfg.topic || 'curiosidades'}.
+Público: ${cfg.audience || 'general, en España'}.
+Busca una pregunta cotidiana que la gente se haga y que tenga una explicación sorprendente pero verdadera (estilo «¿por qué…?», «¿cómo es posible que…?»).
+Responde con:
+## Idea
+Una línea con la pregunta gancho.
+## Puntos clave
+5-8 viñetas con la explicación paso a paso y datos prudentes (si una cifra no es segura, dilo como aproximación).
+## Conclusión
+Una frase final con consejo o reflexión.${ctx.previous.length ? `\n\nNo repitas estas ideas anteriores:\n${ctx.previous.map((p) => `- ${p.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.slice(0, 140)}`).join('\n')}` : ''}`,
+      webSearches: 0, effort: 'medium',
+    });
+    const row = await finishStep(formatResult(res));
+    const pubWorker = (await must<Automation[]>(sb.from('automations').select('*').eq('id', task.automation_id ?? ''), 'automatización'))[0]?.worker_id ?? null;
+    const idea = res.text.split('\n').find((l) => l.trim() && !l.startsWith('#'))?.trim() ?? task.title;
+    if (row) await nextStep(row, 'chain_script', `Guion: ${idea}`, { ...cfg, idea: res.text.slice(0, 4000), publisher: pubWorker ?? '' }, pickWorker(workers, 'chain_script', worker?.id ?? null));
+    log('  ✔ idea lista → guion');
+    return;
+  }
+
+  if (kind === 'chain_script') {
+    // 2) GUION: Claude compone las escenas con la biblioteca de ilustraciones.
+    const res = await chainAi({
+      system: 'Eres guionista de vídeos explicativos animados para TikTok. Respondes solo con JSON válido.',
+      prompt: scriptPrompt(cfg.idea || task.title, { audience: cfg.audience, duration: cfg.duration }),
+      webSearches: 0, effort: 'medium',
+    });
+    const spec = parseSpec(res.text);
+    spec.voice = cfg.voice || 'Puck';
+    const summary = `## ${spec.title}\n\n${spec.scenes.map((s, i) => `${i + 1}. ${s.narration}`).join('\n')}\n\n_${spec.scenes.length} escenas · guion de ${res.model}_`;
+    const row = await finishStep(summary);
+    if (row) await nextStep(row, 'chain_render', `Vídeo: ${spec.title}`, { spec: JSON.stringify(spec), caption: [spec.caption, ...(spec.hashtags ?? [])].filter(Boolean).join(' ') }, cfg.publisher || pickWorker(workers, 'chain_render', worker?.id ?? null));
+    log('  ✔ guion listo → montaje');
+    return;
+  }
+
+  // 3) MONTAJE: voz, subtítulos, animación y MP4; se guarda en Supabase Storage.
+  if (!GEMINI_KEY) throw new AiError('Falta GEMINI_API_KEY en GitHub para generar la voz del vídeo.', false);
+  const spec = JSON.parse(cfg.spec || '{}') as VideoSpec;
+  const dir = mkdtempSync(join(tmpdir(), 'pw-'));
+  const file = join(dir, 'video.mp4');
+  const { duration } = await makeVideo(spec, file, GEMINI_KEY);
+  await sb.storage.createBucket('videos', { public: false }).catch(() => undefined); // ya existe → no pasa nada
+  const path = `${task.user_id}/${task.id.replace(/[^a-zA-Z0-9_-]/g, '_')}.mp4`;
+  const up = await sb.storage.from('videos').upload(path, readFileSync(file), { contentType: 'video/mp4', upsert: true });
+  if (up.error) throw new AiError(`No se pudo guardar el vídeo: ${up.error.message}`, true);
+  const signed = await sb.storage.from('videos').createSignedUrl(path, 60 * 60 * 24 * 30);
+  if (signed.error || !signed.data) throw new AiError(`No se pudo crear el enlace del vídeo: ${signed.error?.message}`, true);
+  const url = signed.data.signedUrl;
+  const result = `## 🎬 ${spec.title}\n\nTu vídeo de ${Math.round(duration)} s está listo para subir a TikTok.\n\n**Texto para publicar:**\n${cfg.caption || spec.title}\n\n[Descargar el vídeo](${url})\n\n_El enlace caduca en 30 días._`;
+  await finishStep(result, { payload: { kind: 'chain_render', config: { caption: cfg.caption || spec.title, videoUrl: url, title: spec.title } } });
+  log('  ✔ vídeo subido:', path);
 }
 
 async function contextFor(task: Task, worker: Worker | undefined): Promise<AgentContext> {
@@ -223,9 +335,10 @@ async function sendNotifications() {
     const { data: mine } = await sb.from('tasks').update({ notified: true }).eq('id', t.id).eq('notified', false).select('id');
     if (!mine?.length) continue;
     const ok = t.status === 'done';
-    const body = ok ? resumen(t.result ?? '') : (t.result ?? 'No se pudo completar. Ábrelo para ver el motivo.');
+    const body = !ok ? (t.result ?? 'No se pudo completar. Ábrelo para ver el motivo.')
+      : t.payload?.kind === 'chain_render' ? `${t.payload.config?.title ?? t.title} · Toca para verlo y subirlo a TikTok` : resumen(t.result ?? '');
     const payload = JSON.stringify({
-      title: ok ? `✅ ${t.title}` : `⚠️ ${t.title}`,
+      title: !ok ? `⚠️ ${t.title}` : t.payload?.kind === 'chain_render' ? '🎬 ¡Tu vídeo está listo!' : `✅ ${t.title}`,
       body: body.slice(0, 180),
       url: `${APP_URL}?task=${encodeURIComponent(t.id)}`,
       tag: t.id,
@@ -258,10 +371,12 @@ function resumen(md: string) {
 async function main() {
   const settings = await must<Settings[]>(sb.from('settings').select('*'), 'ajustes');
   settingsByUser = new Map(settings.map((s) => [s.user_id, s]));
-  await queueDueAutomations();
+  if (!RENDER_MODE) await queueDueAutomations();
   await processTasks();
   await sendNotifications();
-  log('listo. Proveedor:', PROVIDER || '—', '| hash', hash(String(Date.now())) % 1000);
+  // Indicar al workflow si hace falta el paso de montaje de vídeo (Chromium + ffmpeg).
+  if (!RENDER_MODE && process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `needs_render=${needsRender}\n`);
+  log(RENDER_MODE ? 'montaje terminado.' : `listo. Proveedor: ${ANTHROPIC_KEY ? 'Claude (vídeos) / ' : ''}${PROVIDER || '—'}${needsRender ? ' · hay vídeos por montar' : ''}`, '|', hash(String(Date.now())) % 1000);
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

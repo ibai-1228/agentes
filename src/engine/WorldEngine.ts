@@ -55,6 +55,8 @@ interface Actor {
 /** Cada tipo de agente trabaja en su sección temática. */
 export const AGENT_ROOM_KIND: Partial<Record<AgentKind, RoomKind>> = {
   daily_assistant: 'office', content_creator: 'library', lead_finder: 'server', video_creator: 'lounge', training_planner: 'lab',
+  // cadena de vídeos: ideas en la escuela de magia, guion en el garaje, montaje en el cuartel general
+  tiktok_factory: 'library', chain_script: 'lounge', chain_render: 'office',
 };
 type Dir4 = 'n' | 's' | 'e' | 'w';
 const EXIT: Record<Dir4, [number, number, number]> = { // x, y, carril
@@ -570,9 +572,14 @@ export class WorldEngine {
         a.home = { roomId, slot: homeSlot };
         const task = running.get(w.id) ?? queued.get(w.id);
         a.waiting = !running.has(w.id) && !!task;
-        const job: Spot | null = task
-          ? (task.automation_id && this.stations.get(task.automation_id)) || (homeSlot ? { roomId, slot: homeSlot } : null)
-          : null;
+        // Cada paso de una cadena se hace en la sala de su sección.
+        const stepRoom = task?.payload ? AGENT_ROOM_KIND[task.payload.kind] : undefined;
+        const stepRoomObj = stepRoom ? firstOfKind.get(stepRoom) : undefined;
+        const station = task?.automation_id ? this.stations.get(task.automation_id) : undefined;
+        const job: Spot | null = !task ? null
+          : stepRoomObj && station?.roomId !== stepRoomObj.id
+            ? { roomId: stepRoomObj.id, slot: deskSlots(stepRoomObj.kind)[(w.id.length + i) % deskSlots(stepRoomObj.kind).length] }
+            : station || (homeSlot ? { roomId, slot: homeSlot } : null);
         if (a.job && !job) {
           const last = this.data.tasks.find((t) => t.worker_id === w.id && (t.status === 'done' || t.status === 'failed') && t.completed_at && Date.now() - Date.parse(t.completed_at) < 10_000);
           if (last) { a.bubbleT = 3; a.bubbleOk = last.status === 'done'; }

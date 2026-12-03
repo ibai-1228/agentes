@@ -262,6 +262,26 @@ Adapta los ejercicios a las lesiones indicadas y añade al final una línea reco
   },
 ];
 
+AGENTS.push({
+  kind: 'tiktok_factory',
+  name: 'Fábrica de vídeos TikTok',
+  short: 'Ideas → vídeo → aviso para subirlo',
+  description: 'Cadena de tres trabajadores: el de contenido busca la idea, el de vídeo escribe el guion y el publicador monta un vídeo animado con voz y subtítulos. Te avisa para subirlo a TikTok con un toque. (Necesita cuenta y el servidor activo.)',
+  icon: 'full',
+  role: 'Asistente',
+  schedule: { type: 'weekly', weekday: 2, time: '10:00' },
+  effort: 'medium',
+  fields: [
+    { key: 'topic', label: 'Tema del canal', type: 'text', placeholder: 'Ej.: economía cotidiana, curiosidades de tiendas y precios', required: true },
+    { key: 'audience', label: 'Público', type: 'text', placeholder: 'Ej.: jóvenes de España que quieren entender el dinero' },
+    { key: 'duration', label: 'Duración', type: 'select', options: ['60 segundos', '45 segundos', '90 segundos', '30 segundos'] },
+    { key: 'voice', label: 'Voz', type: 'select', options: ['Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede'], hint: 'Voces de Google (gratis con tu clave de Gemini).' },
+  ],
+  webSearches: () => 0,
+  title: (c) => `Vídeo TikTok: ${v(c, 'topic', '')}`.slice(0, 100),
+  prompt: () => '',
+});
+
 export const agentByKind = (k: string) => AGENTS.find((a) => a.kind === k);
 
 /** Tarea libre (creada a mano): el trabajador hace lo que se le pide. */

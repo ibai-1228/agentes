@@ -453,3 +453,5 @@ details.setup code { overflow-wrap: anywhere; }
 .section-panel ~ .legend, .map-wrap:has(.section-panel) .legend { display: none; }
 .chip-dot { display: inline-block; width: 9px; height: 9px; margin-right: 7px; box-shadow: 0 0 0 2px var(--ink); vertical-align: 1px; }
 .update-toast { position: fixed; left: 50%; top: calc(16px + var(--safe-t)); transform: translateX(-50%); z-index: 200; padding: 12px 18px; background: var(--yellow); color: var(--ink); font-weight: 600; border: var(--px) solid var(--ink); box-shadow: var(--shadow); }
+.video-share { display: flex; flex-direction: column; gap: 10px; align-items: stretch; margin-bottom: 8px; }
+.video-share video { width: 100%; max-width: 340px; aspect-ratio: 9 / 16; align-self: center; background: #000; border: var(--px) solid var(--ink); border-radius: var(--radius); }

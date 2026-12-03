@@ -33,7 +33,12 @@ export type TaskStatus = 'pending' | 'running' | 'done' | 'failed';
 export type Priority = 'low' | 'normal' | 'high';
 
 /** Tipos de agente de IA (plantillas de automatización). 'general' = tarea libre. */
-export type AgentKind = 'daily_assistant' | 'content_creator' | 'lead_finder' | 'video_creator' | 'training_planner' | 'general';
+export type AgentKind = 'daily_assistant' | 'content_creator' | 'lead_finder' | 'video_creator' | 'training_planner' | 'general'
+  // Cadena «Fábrica de vídeos TikTok» (solo la ejecuta el servidor): ideas → guion → vídeo
+  | 'tiktok_factory' | 'chain_script' | 'chain_render';
+
+/** Tipos de tarea que solo puede hacer el servidor (necesitan ffmpeg/Chromium o encadenan trabajadores). */
+export const SERVER_ONLY_KINDS: AgentKind[] = ['tiktok_factory', 'chain_script', 'chain_render'];
 
 export interface TaskPayload {
   kind: AgentKind;

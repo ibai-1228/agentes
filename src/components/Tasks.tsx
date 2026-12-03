@@ -198,7 +198,49 @@ function ResultBox({ task }: { task: Task }) {
           </div>
         )}
       </div>
+      {task.payload?.kind === 'chain_render' && task.payload.config?.videoUrl && <VideoShare task={task} />}
       <Markdown text={task.result ?? ''} />
+    </div>
+  );
+}
+
+/** Vídeo terminado: verlo, subirlo a TikTok con un toque (hoja de compartir del móvil) o guardarlo. */
+function VideoShare({ task }: { task: Task }) {
+  const url = task.payload!.config.videoUrl;
+  const caption = task.payload!.config.caption || task.title;
+  const [file, setFile] = useState<File | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  // Se descarga antes de pulsar: así el botón comparte al instante (iOS exige que sea al tocar).
+  useEffect(() => {
+    let alive = true;
+    fetch(url).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.blob(); })
+      .then((b) => { if (alive) { setFile(new File([b], 'pixel-workers.mp4', { type: 'video/mp4' })); setState('ready'); } })
+      .catch(() => alive && setState('error'));
+    return () => { alive = false; };
+  }, [url]);
+  const canShareFile = !!file && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+
+  const share = async () => {
+    try { await navigator.clipboard.writeText(caption); } catch { /* */ }
+    try {
+      await navigator.share({ files: [file!], text: caption });
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') ui.toast('No se pudo abrir la hoja de compartir');
+    }
+  };
+  return (
+    <div className="video-share">
+      <video src={url} controls playsInline preload="metadata" />
+      <div className="row wrap">
+        {canShareFile
+          ? <button className="btn primary big" onClick={() => void share()}>🎵 Subir a TikTok</button>
+          : <a className="btn primary big" href={url} target="_blank" rel="noopener noreferrer">⬇️ Descargar vídeo</a>}
+        <button className="btn" onClick={async () => { try { await navigator.clipboard.writeText(caption); ui.toast('Texto copiado'); } catch { ui.toast('No se pudo copiar'); } }}>Copiar texto</button>
+      </div>
+      <small className="muted">
+        {state === 'loading' ? 'Preparando el vídeo…' : state === 'error' ? 'No se pudo descargar el vídeo (¿enlace caducado?).'
+          : canShareFile ? 'Al pulsar, el texto se copia y se abre el menú de compartir: elige TikTok, pega el texto y publica.' : 'Descárgalo y súbelo desde la app de TikTok.'}
+      </small>
     </div>
   );
 }

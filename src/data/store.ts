@@ -12,7 +12,7 @@ import { eventsToText, gcal } from '../integrations/gcal';
 import { generateResult, hash } from './results';
 import { seedSnapshot } from './seed';
 import {
-  TABLES, type Activity, type ActivityKind, type AnyRow, type Automation, type Change, type ID,
+  SERVER_ONLY_KINDS, TABLES, type Activity, type ActivityKind, type AnyRow, type Automation, type Change, type ID,
   type AgentKind, type Priority, type Room, type RowByTable, type Schedule, type Settings, type Snapshot, type TableName, type Task, type Worker,
 } from './types';
 
@@ -457,6 +457,8 @@ async function runnerTick() {
     // Las tareas de automatizaciones antiguas (sin plantilla) nunca gastan IA.
     const useAi = aiPrefs.hasKey() && !(task.automation_id && !task.payload);
     const needsAi = !!task.payload && task.payload.kind !== 'general';
+    // La cadena de vídeos solo la hace el servidor (necesita ffmpeg/Chromium).
+    if (task.payload && SERVER_ONLY_KINDS.includes(task.payload.kind)) continue;
     // En la nube, si este dispositivo no tiene clave, las tareas las hace el servidor 24/7.
     if (!useAi && backend.kind === 'cloud' && !(task.automation_id && !task.payload)) continue;
     if (useAi && inflight.size + claiming.size >= MAX_PARALLEL_AI) break;

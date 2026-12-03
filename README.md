@@ -105,6 +105,16 @@ Las tareas que crees a mano también las resuelve la IA. Cada agente recuerda su
 - Los agentes no acceden a tu correo, calendario ni redes sociales: trabajan con lo que les cuentas en el formulario y con búsquedas web.
 - El generador de vídeos prepara todo para grabar y lee la narración con la voz del sistema, pero no monta el vídeo final.
 
+## Fábrica de vídeos TikTok (cadena de trabajadores)
+
+Automatización «Fábrica de vídeos TikTok»: **ideas → guion → vídeo → aviso**.
+1. El trabajador de contenido propone una idea (pregunta gancho + puntos clave), sin repetir las anteriores.
+2. El de vídeo escribe el guion con **Claude** (si hay `ANTHROPIC_API_KEY` en GitHub; si no, Gemini): 8-14 escenas compuestas con la biblioteca de ilustraciones de `server/video/renderer.js` (personaje con expresiones, tienda, estanterías, etiquetas, gráficas, caja, monedas, barco, fábrica, lista…).
+3. El servidor monta el MP4 vertical 1080×1920 (`server/video/make.ts`): voz con Gemini TTS (gratis, una sola petición por vídeo), subtítulos palabra a palabra, animación en Chromium y codificación con ffmpeg. Se guarda en Supabase Storage (bucket `videos`, enlace firmado 30 días).
+4. Aviso push «🎬 ¡Tu vídeo está listo!» → en la app: reproductor y botón **«Subir a TikTok»** (hoja de compartir del móvil con el vídeo; el texto con hashtags se copia al portapapeles).
+
+La publicación totalmente automática requiere que TikTok apruebe una app de desarrollador; mientras tanto se sube con un toque.
+
 ## Servidor 24/7 y avisos en el móvil
 
 Con todo cerrado, un pequeño servidor gratuito ejecuta las automatizaciones a su hora y envía una **notificación push** al móvil (iPhone con la app instalada en la pantalla de inicio, iOS 16.4+; Android; ordenador).
