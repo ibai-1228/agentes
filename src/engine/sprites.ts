@@ -292,6 +292,67 @@ export function roomCanvas(room: Pick<Room, 'id' | 'kind'>, doors: Doors = { n: 
   }
   r(0, WALL_H, ROOM_W, 3, 'rgba(0,0,0,0.22)');
 
+  /* ---- decoración extra (paredes y rincones libres de pasillos y escritorios) */
+  const frame = (x: number, y: number, w: number, h: number, inner: string, border = '#6b3e2a') => { r(x, y, w, h, border); r(x + 1, y + 1, w - 2, h - 2, inner); };
+  const crate = (x: number, y: number, col = '#8a5a3c') => { r(x, y, 12, 10, col); r(x, y, 12, 1, shade(col, 1.25)); r(x, y + 4, 12, 1, shade(col, 0.7)); r(x + 5, y, 1, 10, shade(col, 0.7)); };
+  const rug = (x: number, y: number, w: number, h: number, a: string, b: string) => { r(x, y, w, h, a); r(x + 2, y + 2, w - 4, h - 4, b); r(x + 4, y + 4, w - 8, h - 8, a); };
+  const lamp = (x: number, y: number) => { r(x + 3, y + 4, 2, 14, P.slate); r(x, y, 8, 5, P.yellow); r(x + 1, y + 18, 6, 2, P.ink); };
+  switch (room.kind) {
+    case 'office': {
+      frame(52, 8, 14, 10, P.sky); r(54, 12, 10, 4, P.green); r(57, 10, 3, 3, P.yellow); // cuadro paisaje
+      r(70, 6, 10, 10, P.white); r(70, 6, 10, 1, P.slate); r(74, 8, 1, 4, P.ink); r(74, 11, 3, 1, P.ink); // reloj
+      r(140, 30, 6, 4, P.yellow); r(132, 30, 6, 4, P.lime); r(124, 30, 6, 4, P.cyan); // notas
+      r(4, 112, 10, 22, P.silver); r(5, 104, 8, 9, P.sky); r(5, 104, 8, 2, P.cyan); r(6, 122, 2, 2, P.blue); // fuente de agua
+      r(160, 108, 24, 14, '#333c57'); r(162, 110, 20, 4, P.slate); r(164, 116, 16, 2, P.white); // impresora
+      rug(68, 112, 56, 24, '#29366f', '#3b5dc9');
+      lamp(176, 44);
+      break;
+    }
+    case 'lab': {
+      // volcán al fondo y palmeras
+      r(150, 2, 30, 6, '#5d275d'); r(156, 0, 18, 3, '#5d275d'); r(162, 0, 6, 2, P.orange);
+      const palm = (x: number) => { r(x + 4, 6, 3, 30, '#6b3e2a'); r(x, 4, 12, 3, '#38b764'); r(x - 3, 6, 6, 2, '#38b764'); r(x + 9, 6, 6, 2, '#38b764'); r(x + 4, 2, 4, 3, '#a7f070'); };
+      palm(52); palm(114);
+      // fósil, rocas, helechos, huesos y cajas de peligro
+      r(4, 46, 30, 14, '#c9b27a'); r(6, 48, 26, 10, '#a8915c'); r(9, 52, 18, 2, P.white); r(12, 50, 2, 6, P.white); r(18, 50, 2, 6, P.white); r(24, 50, 2, 6, P.white); r(26, 51, 4, 3, P.white);
+      for (const [x, y] of [[66, 132], [176, 104], [8, 104]] as const) { r(x, y, 10, 6, '#6b6f86'); r(x + 2, y - 2, 6, 3, '#8b8fa6'); }
+      const fern = (x: number, y: number) => { r(x + 4, y, 2, 10, '#1e5a3a'); r(x, y + 2, 4, 2, '#38b764'); r(x + 6, y + 3, 4, 2, '#38b764'); r(x + 1, y + 6, 3, 2, '#38b764'); r(x + 6, y + 7, 3, 2, '#38b764'); };
+      fern(68, 112); fern(114, 116); fern(160, 128);
+      crate(140, 120, '#8a6a3c'); r(143, 123, 6, 4, P.yellow); r(145, 124, 2, 2, P.ink);
+      r(108, 128, 14, 4, '#3f6b28'); r(110, 126, 10, 2, '#41a6f6'); // charca
+      break;
+    }
+    case 'server': {
+      // cascada en la pared, mesa de inventos, muñeco de entrenamiento y plataforma iluminada
+      r(64, 2, 10, 36, '#1f5f8f'); r(66, 2, 2, 36, '#41a6f6'); r(70, 6, 1, 30, '#73eff7'); r(60, 36, 18, 4, '#73eff7');
+      r(6, 108, 26, 12, '#3d4766'); r(6, 108, 26, 2, P.slate); r(9, 104, 4, 4, P.yellow); r(16, 103, 6, 5, P.red); r(24, 105, 5, 3, P.lime);
+      r(166, 102, 4, 30, '#6b3e2a'); r(162, 104, 12, 12, '#b13e53'); r(164, 96, 8, 8, '#e0a37a'); r(160, 130, 16, 3, P.ink); // muñeco
+      r(70, 118, 52, 18, '#1d2133'); r(72, 120, 48, 14, '#262b40'); r(70, 118, 52, 1, P.sky); r(70, 135, 52, 1, P.sky);
+      for (let x = 74; x < 120; x += 8) r(x, 126, 4, 1, '#3b5dc9');
+      crate(176, 120, '#3d4766'); crate(176, 110, '#333c57');
+      break;
+    }
+    case 'library': {
+      // vidriera, retratos, búho, globo terráqueo, escoba y libros apilados
+      r(70, 8, 12, 22, P.ink); r(71, 9, 5, 10, P.red); r(76, 9, 5, 10, P.blue); r(71, 19, 5, 10, P.yellow); r(76, 19, 5, 10, P.green); r(71, 8, 10, 1, P.ink);
+      frame(110, 8, 10, 12, '#94b0c2', '#c7a83a'); r(113, 11, 4, 4, '#e0a37a'); r(112, 15, 6, 4, P.plum);
+      r(170, 46, 8, 8, '#8a6a3c'); r(171, 47, 2, 2, P.yellow); r(175, 47, 2, 2, P.yellow); r(172, 50, 4, 3, '#c9b27a'); r(164, 54, 20, 2, '#6b3e2a'); // búho en percha
+      r(8, 108, 14, 14, '#3b5dc9'); r(10, 110, 6, 4, P.green); r(14, 116, 6, 3, P.green); r(14, 122, 2, 8, '#c7a83a'); r(10, 130, 10, 2, '#c7a83a'); // globo
+      r(176, 100, 2, 34, '#8a5a3c'); r(173, 128, 8, 8, '#c9b27a'); // escoba
+      for (let i = 0; i < 4; i++) r(66, 126 - i * 3, 14 - i * 2, 3, [P.red, P.green, P.blue, P.yellow][i]); // libros
+      break;
+    }
+    case 'lounge': {
+      // neón, neumáticos, bidones, caja de herramientas y banco de trabajo
+      r(84 - 2, 8, 2, 2, P.ink);
+      r(4, 104, 14, 6, P.ink); r(4, 110, 14, 6, P.ink); r(4, 116, 14, 6, P.ink); r(8, 106, 6, 2, P.slate); r(8, 112, 6, 2, P.slate); r(8, 118, 6, 2, P.slate); // ruedas apiladas
+      r(22, 112, 10, 16, P.red); r(22, 114, 10, 1, shade(P.red, 0.7)); r(22, 122, 10, 1, shade(P.red, 0.7)); // bidón
+      r(68, 126, 20, 10, P.red); r(68, 126, 20, 2, shade(P.red, 1.2)); r(74, 124, 8, 2, P.ink); // caja de herramientas
+      r(150, 72, 32, 8, '#6b3e2a'); r(152, 80, 2, 10, '#4e3123'); r(178, 80, 2, 10, '#4e3123'); r(154, 68, 6, 4, P.silver); r(164, 66, 8, 6, P.orange); r(174, 69, 4, 3, P.yellow); // banco
+      break;
+    }
+  }
+
   /* ---- decoración del suelo y escritorios */
   if (room.kind === 'lab') { // incubadora de huevos
     r(108, 78, 26, 16, P.white); r(108, 78, 26, 3, P.silver); r(110, 72, 22, 4, P.orange); r(112, 76, 18, 2, '#ffcd75');

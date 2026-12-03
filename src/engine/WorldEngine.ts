@@ -1,5 +1,6 @@
 import type { AgentKind, Automation, ID, Quality, Room, RoomKind, Task, Worker } from '../data/types';
 import { P } from './palette';
+import { drawExterior, nightLevel, roomFx } from './fx';
 import {
   CH, CW, FRAME, LANES, PASSAGE_X, ROOM_COLORS, ROOM_H, ROOM_W, characterAtlas, type Doors, deskSlots, roomCanvas, serverLeds, silhouetteAtlas,
   type DeskSlot, type Dir,
@@ -70,7 +71,7 @@ function localPath(fx: number, fy: number, tx: number, ty: number, tLane: number
   return pts;
 }
 
-const MARGIN = 16; // margen alrededor del edificio (las salas van pegadas)
+const MARGIN = 56; // jardín alrededor del edificio (las salas van pegadas)
 const SPEED = 26; // px/s
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 /** Evita ligaduras fi/fl de la fuente pixel (el canvas no permite desactivarlas). */
@@ -97,6 +98,8 @@ export class WorldEngine {
   private cellRoom = new Map<string, ID>();
   /** Estación (sala + escritorio) de cada automatización. */
   private stations = new Map<ID, Spot>();
+  private night = nightLevel();
+  private minuteTick = 0;
   private worldW = ROOM_W;
   private worldH = ROOM_H;
   private mode: ViewMode = 'world';
@@ -695,11 +698,18 @@ export class WorldEngine {
     const visibleRooms: Room[] = [];
     const blink = Math.floor(this.time * 4);
 
+    // Exterior: jardín, caminos, árboles y farolas (con día/noche según tu hora).
+    if (this.minuteTick !== Math.floor(Date.now() / 60_000)) { this.minuteTick = Math.floor(Date.now() / 60_000); this.night = nightLevel(); }
+    const cols = Math.max(1, ...[...this.cells.values()].map((c) => c.c + 1));
+    const rowsN = Math.max(1, ...[...this.cells.values()].map((c) => c.r + 1));
+    drawExterior(g, { x0: vx0, y0: vy0, x1: vx1, y1: vy1 }, { x: MARGIN, y: MARGIN, w: cols * ROOM_W, h: rowsN * ROOM_H }, this.night);
+
     for (const r of this.data.rooms) {
       const o = this.origins.get(r.id)!;
       if (o.x > vx1 || o.x + ROOM_W < vx0 || o.y > vy1 || o.y + ROOM_H < vy0) continue; // culling
       visibleRooms.push(r);
       g.drawImage(roomCanvas(r, this.doors(r.id)), o.x, o.y);
+      if (!this.data.reduceMotion) roomFx(g, r.kind, o.x, o.y, this.time, this.night);
       serverLeds(r.kind).forEach(([lx, ly], i) => {
         g.fillStyle = (blink + i * 7) % 5 === 0 ? P.red : (blink + i) % 3 ? P.lime : '#1f5f2f';
         g.fillRect(o.x + lx, o.y + ly, 2, 1);
