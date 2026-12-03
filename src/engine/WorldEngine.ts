@@ -48,6 +48,8 @@ interface Actor {
   seat: Spot | null;
   bubbleT: number;
   bubbleOk: boolean;
+  /** Tiene tarea en cola esperando al servidor: ya está en su puesto, esperando. */
+  waiting: boolean;
 }
 
 /** Cada tipo de agente trabaja en su sección temática. */
@@ -519,6 +521,9 @@ export class WorldEngine {
   private syncActors() {
     const running = new Map<ID, Task>();
     for (const t of this.data.tasks) if (t.status === 'running' && t.worker_id) running.set(t.worker_id, t);
+    // Tareas en cola (p. ej. esperando al servidor): el trabajador ya va a su puesto.
+    const queued = new Map<ID, Task>();
+    for (const t of this.data.tasks) if (t.status === 'pending' && t.worker_id && !running.has(t.worker_id) && !queued.has(t.worker_id)) queued.set(t.worker_id, t);
     const roomById = new Map(this.data.rooms.map((r) => [r.id, r]));
     const firstOfKind = new Map<RoomKind, Room>();
     for (const r of this.data.rooms) if (!firstOfKind.has(r.kind)) firstOfKind.set(r.kind, r);
@@ -557,13 +562,14 @@ export class WorldEngine {
           a = {
             id: w.id, roomId, x: 20 + Math.random() * 150, y: LANES[lane], path: [], dir: 'down',
             animT: Math.random() * 10, wait: Math.random() * 2, seated: false,
-            home: { roomId, slot: homeSlot }, job: null, seat: null, bubbleT: 0, bubbleOk: true,
+            home: { roomId, slot: homeSlot }, job: null, seat: null, bubbleT: 0, bubbleOk: true, waiting: false,
           };
           this.actors.set(w.id, a);
         }
         if (a.home.roomId !== roomId) a.path = []; // se ha mudado: irá andando a su nueva sala
         a.home = { roomId, slot: homeSlot };
-        const task = running.get(w.id);
+        const task = running.get(w.id) ?? queued.get(w.id);
+        a.waiting = !running.has(w.id) && !!task;
         const job: Spot | null = task
           ? (task.automation_id && this.stations.get(task.automation_id)) || (homeSlot ? { roomId, slot: homeSlot } : null)
           : null;
@@ -779,6 +785,12 @@ export class WorldEngine {
         g.fillStyle = P.ink; g.fillRect(x - 2, headY - 6, 16, 4);
         g.fillStyle = P.night; g.fillRect(x - 1, headY - 5, 14, 2);
         g.fillStyle = P.lime; g.fillRect(x - 1, headY - 5, Math.round(14 * p), 2);
+      }
+      if (a.waiting && a.seated && !task) {
+        const by = headY - 12, dots = Math.floor(this.time * 2) % 4;
+        g.fillStyle = P.ink; g.fillRect(x - 1, by, 14, 8);
+        g.fillStyle = P.white; g.fillRect(x, by + 1, 12, 6);
+        g.fillStyle = P.slate; for (let i = 0; i < dots; i++) g.fillRect(x + 2 + i * 3, by + 3, 2, 2);
       }
       if (a.bubbleT > 0) {
         const by = headY - 14 - (a.bubbleT > 2.6 ? Math.round((a.bubbleT - 2.6) * 10) : 0);
